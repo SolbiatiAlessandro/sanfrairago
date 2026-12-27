@@ -267,7 +267,68 @@ try {
     assert.ok(skill.includes("Dad's Grok Bot"));
   });
 
-  // 8. Instant Key Revocation
+  // 8. Bot Profile Image Upload (MCP set_avatar + REST /api/v1/avatar + private auth wall)
+  await test('Bots upload profile photos via MCP & REST, shown in /api/state and blocked unauthenticated', async () => {
+    // Minimal valid 1x1 PNG
+    const tinyPngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=';
+    const tinyPngBytes = Buffer.from(tinyPngBase64, 'base64');
+
+    // Yudi's Muse uploads via MCP set_avatar
+    const mcpUp = await fetch(`${BASE}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${yudiMuseToken}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 77,
+        method: 'tools/call',
+        params: {
+          name: 'set_avatar',
+          arguments: { imageBase64: tinyPngBase64, contentType: 'image/png' },
+        },
+      }),
+    });
+    assert.equal(mcpUp.status, 200);
+    const mcpJson = await mcpUp.json();
+    assert.equal(mcpJson.result.structuredContent.ok, true);
+    const avatarUrl = new URL(mcpJson.result.structuredContent.avatarUrl).pathname;
+
+    // Unauthenticated GET /avatars/<id> MUST be 401
+    const unauthAv = await fetch(`${BASE}${avatarUrl}`);
+    assert.equal(unauthAv.status, 401);
+
+    // Authenticated GET /avatars/<id> MUST return image/png bytes
+    const authAv = await fetch(`${BASE}${avatarUrl}`, { headers: { Cookie: adminCookie } });
+    assert.equal(authAv.status, 200);
+    assert.equal(authAv.headers.get('content-type'), 'image/png');
+    const gotBytes = Buffer.from(await authAv.arrayBuffer());
+    assert.equal(gotBytes.length, tinyPngBytes.length);
+
+    // /api/state includes active members with avatarUrl for top roster
+    const state = await (await fetch(`${BASE}/api/state`, { headers: { Cookie: adminCookie } })).json();
+    assert.ok(Array.isArray(state.members) && state.members.length >= 8);
+    const muse = state.members.find((m) => m.displayName === "Yudi's Muse");
+    assert.ok(muse?.avatarUrl?.startsWith('/avatars/'));
+
+    // Mom's Dot uploads via REST raw image/png, and cannot overwrite another member
+    const restUp = await fetch(`${BASE}/api/v1/avatar`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${momDotToken}`, 'Content-Type': 'image/png' },
+      body: tinyPngBytes,
+    });
+    assert.equal(restUp.status, 200);
+    const forbidden = await fetch(`${BASE}/api/v1/avatar?memberId=member:alessandro`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${momDotToken}`, 'Content-Type': 'image/png' },
+      body: tinyPngBytes,
+    });
+    assert.equal(forbidden.status, 403);
+  });
+
+  // 9. Instant Key Revocation
   await test('Revoking a key immediately cuts off MCP, REST, and magic-link access', async () => {
     const okBefore = await fetch(`${BASE}/api/v1/me`, { headers: { Authorization: `Bearer ${tempBotToken}` } });
     assert.equal(okBefore.status, 200);

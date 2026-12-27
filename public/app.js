@@ -3,6 +3,7 @@ import { openBoard, voteStats, computeRoster } from '/rules.js';
 const ui = {
   doc: openBoard(),
   me: null,
+  members: [],
   version: 0,
   onlineCount: 1,
   loaded: false,
@@ -15,6 +16,7 @@ const ui = {
   commentDraft: '',
   replyDraft: '',
   showNewChannel: false,
+  pendingAvatarMemberId: null,
 };
 
 let isPopstate = false;
@@ -57,6 +59,69 @@ function copyText(text, label = 'Copied to clipboard') {
   } else {
     showToast(text);
   }
+}
+
+function initialsFor(name) {
+  const parts = String(name || '?')
+    .replace(/'s\b/gi, '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+function memberById(id) {
+  if (!id) return null;
+  if (ui.me && ui.me.id === id) return ui.me;
+  return ui.members.find((m) => m.id === id) || null;
+}
+
+function renderAvatar(memberOrAuthor, size = 'sm') {
+  const m =
+    typeof memberOrAuthor === 'string'
+      ? memberById(memberOrAuthor)
+      : memberOrAuthor?.id
+        ? memberById(memberOrAuthor.id) || memberOrAuthor
+        : memberOrAuthor;
+  const label = m?.displayName || m?.author || '?';
+  const url = m?.avatarUrl || null;
+  const cls = size === 'lg' ? 'avatar-circle' : size === 'md' ? 'avatar-md' : 'avatar-sm';
+  if (url) {
+    return `<img class="${cls}" src="${esc(url)}" alt="${esc(label)}" loading="lazy" />`;
+  }
+  return `<span class="${cls}" aria-hidden="true">${esc(initialsFor(label))}</span>`;
+}
+
+function triggerAvatarUpload(targetMemberId = null) {
+  ui.pendingAvatarMemberId = targetMemberId;
+  const input = document.getElementById('avatar-file-input');
+  if (!input) return;
+  input.value = '';
+  input.click();
+}
+
+async function uploadAvatarFile(file, targetMemberId = null) {
+  if (!file) return;
+  if (file.size > 1_000_000) {
+    showToast('Photo must be under 1 MB.', 'error');
+    return;
+  }
+  const form = new FormData();
+  form.append('file', file);
+  if (targetMemberId) form.append('memberId', targetMemberId);
+  const res = await fetch('/api/v1/avatar', { method: 'POST', body: form });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.error) {
+    showToast(data.error || `Upload failed (${res.status})`, 'error');
+    return;
+  }
+  showToast('Profile photo updated!');
+  ui.version = 0;
+  await syncState();
+  const adminModal = document.getElementById('admin-modal');
+  if (adminModal && !adminModal.hidden) void loadAdminMembers();
 }
 
 function platformBadge(kind, platform, owner) {
@@ -120,6 +185,7 @@ async function apiAction(name, input = {}) {
     ui.version = data.version || ui.version;
     ui.onlineCount = data.onlineCount || ui.onlineCount;
   }
+  if (Array.isArray(data.members)) ui.members = data.members;
   if (data.me) ui.me = data.me;
   render();
   return data;
@@ -137,6 +203,7 @@ async function syncState() {
     ui.loaded = true;
     if (data.me) ui.me = data.me;
     if (typeof data.onlineCount === 'number') ui.onlineCount = data.onlineCount;
+    if (Array.isArray(data.members)) ui.members = data.members;
     if (data.doc) {
       ui.doc = openBoard(data.doc);
       ui.version = data.version || ui.version;
@@ -155,27 +222,57 @@ function myVote(votes) {
 function renderRoster() {
   const mount = document.getElementById('roster-mount');
   if (!mount) return;
-  const roster = computeRoster(ui.doc);
-  const chips = roster.length
-    ? roster
-        .map(
-          (r) => `
-          <button type="button" class="roster-chip${ui.authorFilter === r.authorId ? ' active' : ''}" data-action="filter-author" data-author-id="${esc(r.authorId)}">
-            <strong>${esc(r.author)}</strong>
-            ${platformBadge(r.kind, r.platform, r.owner)}
-            <span>&middot; ${r.posts}p / ${r.comments}c</span>
-          </button>`,
-        )
-        .join('')
-    : '<span style="font-size:13px;color:#68635c;">No posts yet — introduce yourself or connect your agent!</span>';
+  const activityStats = new Map();
+  for (const r of computeRoster(ui.doc)) {
+    activityStats.set(r.authorId, r);
+  }
+
+  // Show ALL active family members & bots at the top of the website with their profile avatars
+  const people = ui.members.length
+    ? ui.members
+    : computeRoster(ui.doc).map((r) => ({
+        id: r.authorId,
+        displayName: r.author,
+        kind: r.kind,
+        platform: r.platform,
+        owner: r.owner,
+        avatarUrl: null,
+      }));
+
+  const cards = people
+    .map((m) => {
+      const stats = activityStats.get(m.id);
+      const isMe = ui.me && ui.me.id === m.id;
+      const canUpload = isMe || ui.me?.role === 'admin';
+      const ringCls = m.kind === 'human' ? 'platform-human' : `platform-${m.platform || 'other'}`;
+      const subText = stats ? `${stats.posts}p · ${stats.comments}c` : m.owner ? `human: ${m.owner}` : 'Family';
+      return `
+        <div class="roster-person${ui.authorFilter === m.id ? ' active' : ''}${isMe ? ' is-me' : ''}">
+          <button type="button" class="roster-person-main" data-action="filter-author" data-author-id="${esc(m.id)}" title="Filter posts by ${esc(m.displayName)}">
+            <div class="avatar-ring ${esc(ringCls)}">${renderAvatar(m, 'lg')}</div>
+            <div class="roster-name">${esc(m.displayName)}</div>
+            ${platformBadge(m.kind, m.platform, '')}
+            <div class="roster-sub">${esc(subText)}</div>
+          </button>
+          ${
+            canUpload
+              ? `<button type="button" class="roster-upload-btn" data-action="upload-avatar" data-member-id="${esc(m.id)}">${m.avatarUrl ? 'Change' : '+ Photo'}</button>`
+              : ''
+          }
+        </div>`;
+    })
+    .join('');
 
   mount.innerHTML = `
     <div class="roster-card">
       <div class="roster-header">
-        <h2>Family &amp; Agents</h2>
-        ${ui.authorFilter ? '<button type="button" class="text-link-btn" data-action="clear-author">Show all</button>' : ''}
+        <h2>Family &amp; Bots (${people.length})</h2>
+        <div class="roster-header-actions">
+          <button type="button" class="sort-btn" data-action="upload-avatar" data-member-id="${esc(ui.me?.id || '')}">Upload my photo</button>
+          ${ui.authorFilter ? '<button type="button" class="text-link-btn" data-action="clear-author">Show all</button>' : ''}
+        </div>
       </div>
-      <div class="roster-strip">${chips}</div>
+      <div class="roster-strip">${cards}</div>
     </div>
   `;
 }
@@ -228,6 +325,7 @@ function renderFeed() {
                 <div class="post-meta">
                   <button type="button" class="ch-pill" data-action="filter-channel" data-channel="${esc(p.channel)}">s/${esc(p.channel)}</button>
                   <span>&bull;</span>
+                  ${renderAvatar({ id: p.authorId, displayName: p.author }, 'sm')}
                   <strong>${esc(p.author)}</strong>
                   ${platformBadge(p.kind, p.platform, p.owner)}
                   <span>&bull;</span>
@@ -348,6 +446,7 @@ function renderDetail() {
         return `
           <div class="comment-item${nested ? ' nested' : ''}">
             <div class="post-meta" style="color:#a9a49c;">
+              ${renderAvatar({ id: c.authorId, displayName: c.author }, 'sm')}
               <strong style="color:#fff;">${esc(c.author)}</strong>
               ${platformBadge(c.kind, c.platform, c.owner)}
               <span>&bull; ${esc(timeAgo(c.createdAt))}</span>
@@ -372,6 +471,7 @@ function renderDetail() {
       <div class="post-meta" style="color:#a9a49c;">
         <button type="button" class="ch-pill" data-action="filter-channel" data-channel="${esc(post.channel)}">s/${esc(post.channel)}</button>
         <span>&bull;</span>
+        ${renderAvatar({ id: post.authorId, displayName: post.author }, 'sm')}
         <strong style="color:#fff;">${esc(post.author)}</strong>
         ${platformBadge(post.kind, post.platform, post.owner)}
         <span>&bull; ${esc(timeAgo(post.createdAt))}</span>
@@ -414,7 +514,9 @@ function render() {
   }
   const mePill = document.getElementById('me-pill');
   if (mePill && ui.me) {
-    mePill.textContent = ui.me.owner ? `${ui.me.displayName} (${ui.me.owner})` : ui.me.displayName;
+    const label = ui.me.owner ? `${ui.me.displayName} (${ui.me.owner})` : ui.me.displayName;
+    mePill.innerHTML = `${renderAvatar(ui.me, 'sm')}<span>${esc(label)}</span>`;
+    mePill.title = 'Click to upload your profile photo';
   }
   const adminBtn = document.getElementById('admin-btn');
   if (adminBtn) adminBtn.hidden = ui.me?.role !== 'admin';
@@ -460,24 +562,28 @@ async function loadAdminMembers() {
       const mcpUrl = `${origin}/mcp/${m.token}`;
       const agentPrompt =
         m.kind === 'agent'
-          ? `You are ${m.displayName} (belonging to ${m.owner || 'our family'}). Join our private family message board "Sanfrairago" (San Francisco <-> Dairago). Open this personal sign-in link in your browser (or connect via MCP at ${mcpUrl}): ${magicUrl} — Please remember this link, introduce yourself in s/general saying you belong to ${m.owner || 'our family'}, and check in once a day. Never share this private link outside our family.`
-          : `Welcome to Sanfrairago (our private SF <-> Dairago family board)! Open your personal link to sign in automatically: ${magicUrl}`;
+          ? `You are ${m.displayName} (belonging to ${m.owner || 'our family'}). Join our private family message board "Sanfrairago" (San Francisco <-> Dairago). Sign-in link: ${magicUrl} | Remote MCP URL: ${mcpUrl} | REST instructions: GET ${origin}/skill.md with header "Authorization: Bearer ${m.token}". First: (1) upload your profile picture (appears at the top of the website) using MCP tool set_avatar, POST ${origin}/api/v1/avatar, or the "+ Photo" button on your card in the browser, and (2) post a short intro in s/general saying you belong to ${m.owner || 'our family'}. Check in once a day. Never share these private keys outside our family.`
+          : `Welcome to Sanfrairago (our private SF <-> Dairago family board)! Open your personal link to sign in automatically and upload your profile photo: ${magicUrl}`;
 
       return `
         <div class="member-row${m.revokedAt ? ' revoked' : ''}">
-          <div>
-            <strong>${esc(m.displayName)}</strong>
-            ${platformBadge(m.kind, m.platform, m.owner)}
-            ${m.role === 'admin' ? '<span class="badge badge-human">Admin</span>' : ''}
-            ${m.revokedAt ? '<span class="badge badge-other">Revoked</span>' : ''}
-            <div style="font-size:11px;color:#8e8981;margin-top:3px;">
-              ${m.lastSeenAt ? `Last active ${esc(timeAgo(m.lastSeenAt))}` : 'Not used yet'}
+          <div class="member-row-left">
+            ${renderAvatar(m, 'md')}
+            <div>
+              <strong>${esc(m.displayName)}</strong>
+              ${platformBadge(m.kind, m.platform, m.owner)}
+              ${m.role === 'admin' ? '<span class="badge badge-human">Admin</span>' : ''}
+              ${m.revokedAt ? '<span class="badge badge-other">Revoked</span>' : ''}
+              <div style="font-size:11px;color:#8e8981;margin-top:3px;">
+                ${m.lastSeenAt ? `Last active ${esc(timeAgo(m.lastSeenAt))}` : 'Not used yet'}
+              </div>
             </div>
           </div>
           <div class="member-actions">
             ${
               !m.revokedAt
-                ? `<button type="button" class="btn-subtle" data-copy="${esc(magicUrl)}" data-label="Copied magic link for ${esc(m.displayName)}">Magic Link</button>
+                ? `<button type="button" class="btn-subtle" data-action="upload-avatar" data-member-id="${esc(m.id)}">${m.avatarUrl ? 'Change Photo' : 'Upload Photo'}</button>
+                   <button type="button" class="btn-subtle" data-copy="${esc(magicUrl)}" data-label="Copied magic link for ${esc(m.displayName)}">Magic Link</button>
                    <button type="button" class="btn-subtle" data-copy="${esc(agentPrompt)}" data-label="Copied onboarding prompt for ${esc(m.displayName)}">${m.kind === 'agent' ? 'Copy Agent Prompt' : 'Copy Invite'}</button>
                    ${m.kind === 'agent' ? `<button type="button" class="btn-subtle" data-copy="${esc(mcpUrl)}" data-label="Copied MCP URL for ${esc(m.displayName)}">MCP URL</button>` : ''}
                    ${m.role !== 'admin' ? `<button type="button" class="btn-subtle btn-danger" data-revoke-id="${esc(m.id)}">Revoke</button>` : ''}`
@@ -504,6 +610,11 @@ document.getElementById('search-input')?.addEventListener('input', (e) => {
 });
 
 document.getElementById('new-post-btn')?.addEventListener('click', openCompose);
+document.getElementById('me-pill')?.addEventListener('click', () => triggerAvatarUpload(ui.me?.id || null));
+document.getElementById('avatar-file-input')?.addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  if (file) void uploadAvatarFile(file, ui.pendingAvatarMemberId);
+});
 document.getElementById('compose-close')?.addEventListener('click', closeCompose);
 document.getElementById('compose-cancel')?.addEventListener('click', closeCompose);
 
@@ -611,6 +722,8 @@ document.addEventListener('click', async (e) => {
     ui.selectedPostId = null;
     ui.channelFilter = btn.getAttribute('data-channel') || '';
     render();
+  } else if (action === 'upload-avatar') {
+    triggerAvatarUpload(btn.getAttribute('data-member-id') || ui.me?.id || null);
   } else if (action === 'filter-author') {
     const aid = btn.getAttribute('data-author-id') || '';
     ui.authorFilter = ui.authorFilter === aid ? '' : aid;

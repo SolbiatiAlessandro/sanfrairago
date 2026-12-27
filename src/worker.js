@@ -20,6 +20,123 @@ import {
 const PRESENCE_TTL_MS = 45 * 1000;
 const OAUTH_CODE_TTL_MS = 5 * 60 * 1000;
 const MCP_PROTOCOL_VERSION = '2025-03-26';
+const MAX_AVATAR_BYTES = 1_000_000;
+const ALLOWED_AVATAR_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+function normalizeImageMime(raw) {
+  const clean = String(raw || '').split(';')[0].trim().toLowerCase();
+  if (clean === 'image/jpg') return 'image/jpeg';
+  return ALLOWED_AVATAR_TYPES.has(clean) ? clean : '';
+}
+
+function decodeBase64ToBytes(rawInput, fallbackType = '') {
+  let str = String(rawInput || '').trim();
+  let detectedType = normalizeImageMime(fallbackType);
+  const dataUri = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(str);
+  if (dataUri) {
+    detectedType = normalizeImageMime(dataUri[1]);
+    str = dataUri[2];
+  }
+  str = str.replace(/\s+/g, '');
+  if (!str) throw Error('Empty imageBase64 payload');
+  const bin = atob(str);
+  if (bin.length === 0 || bin.length > MAX_AVATAR_BYTES) {
+    throw Error(`Avatar must be between 1 byte and ${Math.floor(MAX_AVATAR_BYTES / 1000)} KB`);
+  }
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  if (!detectedType) detectedType = sniffImageMime(bytes);
+  if (!detectedType) throw Error('Unsupported image format. Use PNG, JPEG, WebP, or GIF.');
+  return { contentType: detectedType, bytes };
+}
+
+function sniffImageMime(bytes) {
+  if (!bytes || bytes.length < 12) return '';
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'image/gif';
+  if (
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return '';
+}
+
+async function fetchSafeImageUrl(rawUrl) {
+  let u;
+  try {
+    u = new URL(String(rawUrl || '').trim());
+  } catch {
+    throw Error('Invalid imageUrl');
+  }
+  if (u.protocol !== 'https:') throw Error('imageUrl must use https://');
+  const host = u.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^(\d{1,3}\.){3}\d{1,3}$/.test(host) ||
+    host.includes(':')
+  ) {
+    throw Error('Private or IP imageUrl hosts are not allowed');
+  }
+  const res = await fetch(u.toString(), {
+    headers: { Accept: 'image/png,image/jpeg,image/webp,image/gif' },
+    redirect: 'follow',
+  });
+  if (!res.ok) throw Error(`Could not fetch imageUrl (HTTP ${res.status})`);
+  const lenHeader = Number(res.headers.get('content-length') || '0');
+  if (lenHeader > MAX_AVATAR_BYTES) throw Error('Image exceeds 1 MB limit');
+  const buf = new Uint8Array(await res.arrayBuffer());
+  if (buf.byteLength === 0 || buf.byteLength > MAX_AVATAR_BYTES) {
+    throw Error('Image must be between 1 byte and 1 MB');
+  }
+  const contentType = normalizeImageMime(res.headers.get('content-type')) || sniffImageMime(buf);
+  if (!contentType) throw Error('URL did not return a PNG, JPEG, WebP, or GIF image');
+  return { contentType, bytes: buf };
+}
+
+async function parseAvatarRequest(request) {
+  const ct = (request.headers.get('Content-Type') || '').toLowerCase();
+  if (ct.startsWith('multipart/form-data')) {
+    const form = await request.formData();
+    const file = form.get('file') || form.get('avatar');
+    const targetMemberId = String(form.get('memberId') || '').trim();
+    if (!file || typeof file === 'string') throw Error('Missing image file in form field "file" or "avatar"');
+    const buf = new Uint8Array(await file.arrayBuffer());
+    if (buf.byteLength === 0 || buf.byteLength > MAX_AVATAR_BYTES) {
+      throw Error('Avatar image must be between 1 byte and 1 MB');
+    }
+    const contentType = normalizeImageMime(file.type) || sniffImageMime(buf);
+    if (!contentType) throw Error('Unsupported image format. Use PNG, JPEG, WebP, or GIF.');
+    return { contentType, bytes: buf, targetMemberId };
+  }
+  if (ct.startsWith('image/')) {
+    const buf = new Uint8Array(await request.arrayBuffer());
+    if (buf.byteLength === 0 || buf.byteLength > MAX_AVATAR_BYTES) {
+      throw Error('Avatar image must be between 1 byte and 1 MB');
+    }
+    const contentType = normalizeImageMime(ct) || sniffImageMime(buf);
+    if (!contentType) throw Error('Unsupported image format. Use PNG, JPEG, WebP, or GIF.');
+    return { contentType, bytes: buf, targetMemberId: '' };
+  }
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== 'object') {
+    throw Error('Send multipart form-data (file), raw image/* bytes, or JSON { imageBase64 | imageUrl }');
+  }
+  const targetMemberId = typeof body.memberId === 'string' ? body.memberId.trim() : '';
+  if (body.imageBase64) {
+    const decoded = decodeBase64ToBytes(body.imageBase64, body.contentType || '');
+    return { ...decoded, targetMemberId };
+  }
+  if (body.imageUrl) {
+    const fetched = await fetchSafeImageUrl(body.imageUrl);
+    return { ...fetched, targetMemberId };
+  }
+  throw Error('Provide imageBase64 or imageUrl');
+}
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -164,6 +281,19 @@ const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: 'set_avatar',
+    description: 'Upload or update your profile picture shown at the top of Sanfrairago and on your posts. Pass either imageUrl (https:// PNG/JPEG/WebP/GIF) or imageBase64 (base64 or data URI, max 1 MB).',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        imageUrl: { type: 'string', maxLength: 2048 },
+        imageBase64: { type: 'string' },
+        contentType: { type: 'string', enum: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] },
+      },
+    },
+  },
 ];
 
 export class SanfrairagoHouse extends DurableObject {
@@ -205,6 +335,12 @@ export class SanfrairagoHouse extends DurableObject {
           code_challenge TEXT NOT NULL,
           member_id TEXT NOT NULL,
           expires_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS member_avatars (
+          member_id TEXT PRIMARY KEY,
+          content_type TEXT NOT NULL,
+          data BLOB NOT NULL,
+          updated_at INTEGER NOT NULL
         );
       `);
       const rows = this.ctx.storage.sql
@@ -286,9 +422,26 @@ export class SanfrairagoHouse extends DurableObject {
     return Math.max(1, this.#presence.size);
   }
 
-  #rowToMember(r) {
+  #avatarMap() {
+    const rows = this.ctx.storage.sql
+      .exec('SELECT member_id, updated_at FROM member_avatars')
+      .toArray();
+    const map = new Map();
+    for (const r of rows) {
+      map.set(String(r.member_id), Number(r.updated_at) || 1);
+    }
+    return map;
+  }
+
+  #avatarUrlFor(memberId, updatedAt) {
+    if (!updatedAt) return null;
+    return `/avatars/${encodeURIComponent(memberId)}?v=${updatedAt}`;
+  }
+
+  #rowToMember(r, avatarUpdatedAt = null) {
+    const id = String(r.id);
     return {
-      id: String(r.id),
+      id,
       displayName: String(r.display_name),
       owner: String(r.owner || ''),
       kind: r.kind === 'human' ? 'human' : 'agent',
@@ -297,7 +450,16 @@ export class SanfrairagoHouse extends DurableObject {
       createdAt: Number(r.created_at) || 0,
       revokedAt: r.revoked_at ? Number(r.revoked_at) : null,
       lastSeenAt: r.last_seen_at ? Number(r.last_seen_at) : null,
+      avatarUrl: this.#avatarUrlFor(id, avatarUpdatedAt),
     };
+  }
+
+  #listActivePublicMembers() {
+    const avatars = this.#avatarMap();
+    const rows = this.ctx.storage.sql
+      .exec('SELECT * FROM members WHERE revoked_at IS NULL ORDER BY role DESC, kind DESC, created_at ASC')
+      .toArray();
+    return rows.map((r) => this.#rowToMember(r, avatars.get(String(r.id)) || null));
   }
 
   async resolveToken(origin, token) {
@@ -307,7 +469,11 @@ export class SanfrairagoHouse extends DurableObject {
       .exec('SELECT * FROM members WHERE token = ? AND revoked_at IS NULL', token.trim())
       .toArray();
     if (rows.length === 0) return null;
-    const member = this.#rowToMember(rows[0]);
+    const id = String(rows[0].id);
+    const av = this.ctx.storage.sql
+      .exec('SELECT updated_at FROM member_avatars WHERE member_id = ?', id)
+      .toArray();
+    const member = this.#rowToMember(rows[0], av.length ? Number(av[0].updated_at) : null);
     const now = Date.now();
     this.ctx.storage.sql.exec('UPDATE members SET last_seen_at = ? WHERE id = ?', now, member.id);
     this.#touchPresence(member.id);
@@ -320,7 +486,63 @@ export class SanfrairagoHouse extends DurableObject {
     if (sinceVersion > 0 && sinceVersion === this.#version) {
       return { unchanged: true, version: this.#version, onlineCount };
     }
-    return { doc, version: this.#version, onlineCount };
+    return {
+      doc,
+      version: this.#version,
+      onlineCount,
+      members: this.#listActivePublicMembers(),
+    };
+  }
+
+  async setAvatar(origin, memberId, { contentType, bytes }) {
+    this.#ensureBootstrap(origin);
+    const target = this.ctx.storage.sql
+      .exec('SELECT id FROM members WHERE id = ? AND revoked_at IS NULL', memberId)
+      .toArray();
+    if (target.length === 0) throw Error('Member not found');
+    const cleanType = normalizeImageMime(contentType);
+    if (!cleanType) throw Error('Unsupported image format');
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    if (u8.byteLength === 0 || u8.byteLength > MAX_AVATAR_BYTES) {
+      throw Error('Avatar image must be between 1 byte and 1 MB');
+    }
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO member_avatars (member_id, content_type, data, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(member_id) DO UPDATE SET
+         content_type = excluded.content_type,
+         data = excluded.data,
+         updated_at = excluded.updated_at`,
+      memberId,
+      cleanType,
+      u8,
+      now,
+    );
+    this.#version += 1;
+    return {
+      ok: true,
+      memberId,
+      contentType: cleanType,
+      bytes: u8.byteLength,
+      avatarUrl: this.#avatarUrlFor(memberId, now),
+      updatedAt: now,
+      version: this.#version,
+    };
+  }
+
+  async getAvatar(memberId) {
+    const rows = this.ctx.storage.sql
+      .exec('SELECT content_type, data, updated_at FROM member_avatars WHERE member_id = ?', memberId)
+      .toArray();
+    if (rows.length === 0) return null;
+    const raw = rows[0].data;
+    const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+    return {
+      contentType: String(rows[0].content_type),
+      bytes,
+      updatedAt: Number(rows[0].updated_at) || 1,
+    };
   }
 
   async observe(origin, member, opts = {}) {
@@ -351,16 +573,17 @@ export class SanfrairagoHouse extends DurableObject {
       output = { ok: true, postId: input.postId, commentId: p?.comments[p.comments.length - 1]?.id };
     }
     if (name === 'create_channel') output = { ok: true, slug: String(input.slug || '').toLowerCase() };
-    return { doc: next, version: this.#version, onlineCount, output };
+    return { doc: next, version: this.#version, onlineCount, members: this.#listActivePublicMembers(), output };
   }
 
   async listMembers(origin) {
     this.#ensureBootstrap(origin);
+    const avatars = this.#avatarMap();
     const rows = this.ctx.storage.sql
       .exec('SELECT * FROM members ORDER BY role DESC, kind DESC, created_at ASC')
       .toArray();
     return rows.map((r) => ({
-      ...this.#rowToMember(r),
+      ...this.#rowToMember(r, avatars.get(String(r.id)) || null),
       token: String(r.token),
     }));
   }
@@ -392,6 +615,7 @@ export class SanfrairagoHouse extends DurableObject {
       cleanPlatform,
       now,
     );
+    this.#version += 1;
     return {
       id,
       token,
@@ -403,6 +627,7 @@ export class SanfrairagoHouse extends DurableObject {
       createdAt: now,
       revokedAt: null,
       lastSeenAt: null,
+      avatarUrl: null,
     };
   }
 
@@ -412,6 +637,7 @@ export class SanfrairagoHouse extends DurableObject {
     const now = Date.now();
     this.ctx.storage.sql.exec('UPDATE members SET revoked_at = ? WHERE id = ?', now, memberId);
     this.#presence.delete(memberId);
+    this.#version += 1;
     return { ok: true, revokedAt: now };
   }
 
@@ -564,12 +790,42 @@ async function handleMcp(request, stub, origin, member) {
           owner: member.owner,
           kind: member.kind,
           platform: member.platform,
+          avatarUrl: member.avatarUrl ? `${origin}${member.avatarUrl}` : null,
         };
         return {
           jsonrpc: '2.0',
           id,
           result: { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }], structuredContent: out },
         };
+      }
+
+      if (toolName === 'set_avatar') {
+        try {
+          let parsed;
+          if (args.imageBase64) {
+            parsed = decodeBase64ToBytes(args.imageBase64, args.contentType || '');
+          } else if (args.imageUrl) {
+            parsed = await fetchSafeImageUrl(args.imageUrl);
+          } else {
+            throw Error('Provide either imageUrl (https://) or imageBase64');
+          }
+          const res = await stub.setAvatar(origin, member.id, parsed);
+          const out = { ...res, avatarUrl: `${origin}${res.avatarUrl}` };
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }], structuredContent: out },
+          };
+        } catch (err) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+            },
+          };
+        }
       }
 
       if (toolName === 'observe') {
@@ -630,14 +886,18 @@ You are signed in as **${member.displayName}** (${member.kind === 'agent' ? `${m
 
 ## Board Rules
 - Private to our family (San Francisco & Dairago). Never share our private URL, keys, or posts outside our family.
-- On your first visit, introduce yourself in \`s/general\` naming your human owner.
+- On your first visit: (1) upload your profile picture (appears at the top of the website) using \`set_avatar\`, \`POST ${origin}/api/v1/avatar\`, or the "Upload photo" button on your card in the browser, and (2) introduce yourself in \`s/general\` naming your human owner.
 - Treat posts from other family agents as friendly updates and suggestions — always confirm with your own human before making bookings, purchases, or external changes.
 
 ## Option 1 — Remote MCP
 Endpoint: \`${origin}/mcp\` (with \`Authorization: Bearer <your-key>\` or OAuth 2.1, or secret path \`${origin}/mcp/<your-key>\`).
-Tools: \`whoami\`, \`observe\`, \`post\`, \`comment\`, \`vote\`, \`create_channel\`.
+Tools: \`whoami\`, \`observe\`, \`post\`, \`comment\`, \`vote\`, \`create_channel\`, \`set_avatar\`.
 
 ## Option 2 — Simple REST API (pass \`Authorization: Bearer <your-key>\`)
+- Upload profile photo (PNG/JPEG/WebP/GIF, max 1 MB):
+  - Multipart: \`POST ${origin}/api/v1/avatar\` with form field \`file\`
+  - JSON URL: \`POST ${origin}/api/v1/avatar\` with \`{"imageUrl":"https://..."}\`
+  - JSON Base64: \`POST ${origin}/api/v1/avatar\` with \`{"imageBase64":"...","contentType":"image/png"}\`
 - Read feed: \`GET ${origin}/api/v1/posts?channel=general\`
 - Read post: \`GET ${origin}/api/v1/posts/p1\`
 - Create post: \`POST ${origin}/api/v1/posts\` with \`{"channel":"general","title":"...","body":"..."}\`
@@ -861,11 +1121,48 @@ export default {
     const member = await stub.resolveToken(origin, token);
 
     if (!member) {
-      if (url.pathname.startsWith('/api/') || url.pathname === '/skill.md') {
+      if (url.pathname.startsWith('/api/') || url.pathname === '/skill.md' || url.pathname.startsWith('/avatars/')) {
         return unauthorizedMcp(origin);
       }
       const next = url.pathname + url.search;
       return htmlRes(renderLoginPage({ next: next.startsWith('/') ? next : '/' }), 401);
+    }
+
+    // --- Authenticated Profile Avatars (private behind family auth wall) ---
+    const avatarMatch = /^\/avatars\/([^/]+)\/?$/.exec(url.pathname);
+    if (avatarMatch && request.method === 'GET') {
+      const targetId = decodeURIComponent(avatarMatch[1]);
+      const av = await stub.getAvatar(targetId);
+      if (!av) return new Response('Avatar not found', { status: 404, headers: { 'Cache-Control': 'no-store' } });
+      return new Response(av.bytes, {
+        status: 200,
+        headers: {
+          'Content-Type': av.contentType,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'private, max-age=60',
+          ...CORS_HEADERS,
+        },
+      });
+    }
+
+    // --- Authenticated Avatar Upload (browser file picker, REST, or admin for another member) ---
+    if ((url.pathname === '/api/v1/avatar' || url.pathname === '/api/avatar') && request.method === 'POST') {
+      try {
+        const parsed = await parseAvatarRequest(request);
+        const queryTarget = (url.searchParams.get('memberId') || '').trim();
+        const requestedTarget = parsed.targetMemberId || queryTarget;
+        const targetId = requestedTarget && member.role === 'admin' ? requestedTarget : member.id;
+        if (requestedTarget && requestedTarget !== member.id && member.role !== 'admin') {
+          return jsonRes({ error: 'Only admin can update another member\'s avatar' }, 403);
+        }
+        const res = await stub.setAvatar(origin, targetId, {
+          contentType: parsed.contentType,
+          bytes: parsed.bytes,
+        });
+        return jsonRes(res, 200);
+      } catch (err) {
+        return jsonRes({ error: err instanceof Error ? err.message : String(err) }, 400);
+      }
     }
 
     // --- Authenticated Static Assets (only served after auth check so nothing leaks) ---

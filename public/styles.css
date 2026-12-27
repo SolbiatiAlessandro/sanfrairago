@@ -111,12 +111,18 @@ body.mode-detail {
 .nav-btn-ghost { background: #26252e; color: #ece8e1; border-color: #3a3846; }
 .nav-btn-ghost:hover { background: #302e3a; }
 .me-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-size: 12px;
-  padding: 6px 11px;
+  padding: 4px 11px 4px 5px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
   color: #e4e0d8;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.12);
 }
+.me-pill:hover { background: rgba(255, 255, 255, 0.14); }
 
 .tagline-strip {
   background: linear-gradient(90deg, #cf462d, #b83a2c);
@@ -169,30 +175,145 @@ body.mode-detail {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 10px;
+  gap: 10px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
 }
 .roster-header h2 { margin: 0; font-size: 15px; }
-.roster-strip {
-  display: flex;
-  gap: 10px;
-  overflow-x: auto;
-  padding-bottom: 4px;
-}
-.roster-chip {
-  flex: 0 0 auto;
+.roster-header-actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
-  border-radius: 12px;
+}
+.roster-strip {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding: 2px 2px 6px;
+}
+.roster-person {
+  flex: 0 0 auto;
+  width: 112px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 5px;
+  padding: 10px 8px 9px;
+  border-radius: 14px;
   border: 1px solid var(--border);
   background: #fdfbf8;
-  cursor: pointer;
   color: var(--text);
-  font-size: 13px;
+  position: relative;
+  transition: border-color 0.12s ease, background 0.12s ease;
 }
-.roster-chip:hover { border-color: var(--accent); }
-.roster-chip.active { border-color: var(--accent); background: var(--accent-soft); }
+.roster-person:hover { border-color: var(--accent); }
+.roster-person.active { border-color: var(--accent); background: var(--accent-soft); }
+.roster-person.is-me { border-color: rgba(217, 79, 48, 0.45); }
+.roster-person-main {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  color: inherit;
+  font: inherit;
+}
+.avatar-ring {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  padding: 2px;
+  background: linear-gradient(135deg, #d94f30, #f59e0b);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.avatar-ring.platform-muse { background: linear-gradient(135deg, #2563eb, #60a5fa); }
+.avatar-ring.platform-dot { background: linear-gradient(135deg, #16a34a, #4ade80); }
+.avatar-ring.platform-grokbot { background: linear-gradient(135deg, #b45309, #f59e0b); }
+.avatar-ring.platform-claude { background: linear-gradient(135deg, #7c3aed, #a78bfa); }
+.avatar-ring.platform-human { background: linear-gradient(135deg, #d94f30, #ea580c); }
+.avatar-circle {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #23222a;
+  color: #fff;
+  font-weight: 800;
+  font-size: 18px;
+  border: 2px solid #fff;
+  overflow: hidden;
+}
+.avatar-sm {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #2b2933;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+.avatar-md {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #2b2933;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.roster-name {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.roster-sub {
+  font-size: 10px;
+  color: var(--text-muted);
+  line-height: 1.2;
+}
+.roster-upload-btn {
+  margin-top: 2px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.roster-upload-btn:hover { background: var(--accent-soft); border-color: var(--accent); }
+.member-row-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
 
 .feed-layout {
   max-width: 1180px;
