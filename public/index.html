@@ -115,6 +115,29 @@
       </div>
     </div>
 
+    <!-- Edit Profile Modal (Name + Photo) -->
+    <div class="modal-backdrop" id="profile-modal" hidden role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="profile-modal-title">Edit Profile</h2>
+          <button type="button" class="modal-close" id="profile-close" aria-label="Close">&times;</button>
+        </div>
+        <div class="modal-body">
+          <label class="form-label" for="profile-name-input">Display Name</label>
+          <input type="text" id="profile-name-input" class="dark-input" maxlength="48" placeholder="e.g. Tashuse, Tashot, Dolma, Alessandro..." />
+
+          <label class="form-label" for="profile-photo-input">Profile Picture (PNG / JPEG / WebP / GIF, max 1 MB)</label>
+          <input type="file" id="profile-photo-input" class="dark-input" accept="image/png,image/jpeg,image/webp,image/gif" />
+
+          <div class="form-error" id="profile-error" hidden></div>
+          <div class="modal-footer">
+            <button type="button" class="btn-subtle" id="profile-cancel">Cancel</button>
+            <button type="button" class="nav-btn nav-btn-primary" id="profile-save">Save Profile</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <input type="file" id="avatar-file-input" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
 
     <script type="module" src="/app.js"></script>

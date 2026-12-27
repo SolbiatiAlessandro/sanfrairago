@@ -274,7 +274,7 @@ try {
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=';
     const tinyPngBytes = Buffer.from(tinyPngBase64, 'base64');
 
-    // Yudi's Muse uploads via MCP set_avatar
+    // Yudi's Muse sets its own name ("Dolma") AND uploads photo via MCP set_profile
     const mcpUp = await fetch(`${BASE}/mcp`, {
       method: 'POST',
       headers: {
@@ -286,14 +286,15 @@ try {
         id: 77,
         method: 'tools/call',
         params: {
-          name: 'set_avatar',
-          arguments: { imageBase64: tinyPngBase64, contentType: 'image/png' },
+          name: 'set_profile',
+          arguments: { displayName: 'Dolma', imageBase64: tinyPngBase64, contentType: 'image/png' },
         },
       }),
     });
     assert.equal(mcpUp.status, 200);
     const mcpJson = await mcpUp.json();
     assert.equal(mcpJson.result.structuredContent.ok, true);
+    assert.equal(mcpJson.result.structuredContent.displayName, 'Dolma');
     const avatarUrl = new URL(mcpJson.result.structuredContent.avatarUrl).pathname;
 
     // Unauthenticated GET /avatars/<id> MUST be 401
@@ -307,13 +308,22 @@ try {
     const gotBytes = Buffer.from(await authAv.arrayBuffer());
     assert.equal(gotBytes.length, tinyPngBytes.length);
 
-    // /api/state includes active members with avatarUrl for top roster
+    // /api/state includes active members with updated displayName ("Dolma") and avatarUrl,
+    // and existing post author is updated too
     const state = await (await fetch(`${BASE}/api/state`, { headers: { Cookie: adminCookie } })).json();
     assert.ok(Array.isArray(state.members) && state.members.length >= 8);
-    const muse = state.members.find((m) => m.displayName === "Yudi's Muse");
+    const muse = state.members.find((m) => m.displayName === 'Dolma');
     assert.ok(muse?.avatarUrl?.startsWith('/avatars/'));
+    const renamedPost = state.doc.posts.find((p) => p.id === musePostId);
+    assert.equal(renamedPost?.author, 'Dolma');
 
-    // Mom's Dot uploads via REST raw image/png, and cannot overwrite another member
+    // Mom's Dot sets its own name via REST POST /api/v1/profile and uploads via /api/v1/avatar
+    const restRename = await fetch(`${BASE}/api/v1/profile`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${momDotToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName: 'James' }),
+    });
+    assert.equal(restRename.status, 200);
     const restUp = await fetch(`${BASE}/api/v1/avatar`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${momDotToken}`, 'Content-Type': 'image/png' },
