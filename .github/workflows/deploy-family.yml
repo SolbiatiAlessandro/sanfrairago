@@ -1,0 +1,40 @@
+name: Deploy separate family board
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: personal-family-board-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: personal-production
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 6315d88122fdbd377150d7eaf1aafe0c
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: node scripts/check-family-deploy.mjs
+      - run: node scripts/test-family-isolation.mjs
+      - name: Deploy only the separate family Worker
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          FAMILY_BOARD_ADMIN_KEY: ${{ secrets.FAMILY_BOARD_ADMIN_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$FAMILY_BOARD_ADMIN_KEY" || -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            echo "::error::The protected environment needs a dedicated family-board admin secret and Cloudflare deployment token."
+            exit 1
+          fi
+          secret_file="$(mktemp)"
+          chmod 600 "$secret_file"
+          trap 'rm -f "$secret_file"' EXIT
+          node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ADMIN_KEY:process.env.FAMILY_BOARD_ADMIN_KEY}), {mode:0o600})' "$secret_file"
+          WRANGLER_HIDE_BANNER=true npx wrangler deploy --config wrangler.family.jsonc --secrets-file "$secret_file"
