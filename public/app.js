@@ -304,6 +304,409 @@ function myVote(votes) {
   return votes[ui.me.id]?.dir || 0;
 }
 
+const botWorld = {
+  canvas: null,
+  ctx: null,
+  entities: new Map(), // id -> { id, displayName, owner, platform, avatarUrl, img, imgUrl, imgLoaded, x, y, vx, vy, angle, speed, radius }
+  hoveredId: null,
+  rafId: 0,
+  lastTs: 0,
+  width: 0,
+  height: 225,
+  resizeObserver: null,
+};
+
+const PLATFORM_RING_COLORS = {
+  muse: '#2563eb',
+  dot: '#16a34a',
+  grokbot: '#d97706',
+  claude: '#7c3aed',
+  other: '#57534e',
+};
+
+function syncBotEntities(bots) {
+  const activeIds = new Set(bots.map((b) => b.id));
+  for (const id of botWorld.entities.keys()) {
+    if (!activeIds.has(id)) botWorld.entities.delete(id);
+  }
+
+  const w = Math.max(botWorld.width || 600, 320);
+  const h = botWorld.height || 225;
+  const padX = 72;
+  const padTop = 44;
+  const padBottom = 64;
+
+  bots.forEach((b, idx) => {
+    let ent = botWorld.entities.get(b.id);
+    if (!ent) {
+      const slots = Math.max(bots.length, 1);
+      const frac = (idx + 0.5) / slots;
+      const startX = Math.min(w - padX, Math.max(padX, padX + frac * (w - padX * 2) + (Math.random() - 0.5) * 40));
+      const startY = padTop + ((idx % 2 === 0 ? 0.35 : 0.68) + (Math.random() - 0.5) * 0.16) * (h - padTop - padBottom);
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 13 + Math.random() * 8; // slow, calm drift (13-21 px/s)
+      ent = {
+        id: b.id,
+        x: startX,
+        y: startY,
+        angle,
+        speed,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        radius: 28,
+        img: null,
+        imgUrl: null,
+        imgLoaded: false,
+      };
+      botWorld.entities.set(b.id, ent);
+    }
+
+    ent.displayName = b.displayName || 'Bot';
+    ent.owner = b.owner || '';
+    ent.platform = b.platform || 'other';
+    ent.avatarUrl = b.avatarUrl || null;
+
+    if (ent.avatarUrl && ent.imgUrl !== ent.avatarUrl) {
+      ent.imgUrl = ent.avatarUrl;
+      ent.imgLoaded = false;
+      const img = new Image();
+      img.onload = () => {
+        ent.imgLoaded = true;
+      };
+      img.src = ent.avatarUrl;
+      ent.img = img;
+    } else if (!ent.avatarUrl) {
+      ent.img = null;
+      ent.imgUrl = null;
+      ent.imgLoaded = false;
+    }
+  });
+}
+
+function resizeBotCanvas() {
+  const canvas = botWorld.canvas;
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  botWorld.width = rect.width;
+  botWorld.height = rect.height;
+  const targetW = Math.round(rect.width * dpr);
+  const targetH = Math.round(rect.height * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    botWorld.ctx = ctx;
+  }
+}
+
+function hitTestBot(clientX, clientY) {
+  const canvas = botWorld.canvas;
+  if (!canvas) return null;
+  const rect = canvas.getBoundingClientRect();
+  const x = clientX - rect.left;
+  const y = clientY - rect.top;
+  const list = Array.from(botWorld.entities.values()).reverse();
+  for (const ent of list) {
+    const dx = x - ent.x;
+    const dy = y - ent.y;
+    // Allow clicking either the circular avatar or the name/owner label below it
+    if (dx * dx + dy * dy <= (ent.radius + 8) * (ent.radius + 8)) return ent;
+    if (Math.abs(dx) <= 52 && dy >= ent.radius && dy <= ent.radius + 36) return ent;
+  }
+  return null;
+}
+
+function drawRoundedPill(ctx, x, y, w, h, r) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+function stepAndDrawBotCanvas(ts) {
+  botWorld.rafId = 0;
+  if (!botWorld.canvas || !document.body.contains(botWorld.canvas)) return;
+  if (document.hidden || ui.selectedPostId) return;
+
+  if (!botWorld.ctx || !botWorld.width) resizeBotCanvas();
+  const ctx = botWorld.ctx;
+  const w = botWorld.width;
+  const h = botWorld.height;
+  if (!ctx || !w || !h) {
+    botWorld.rafId = window.requestAnimationFrame(stepAndDrawBotCanvas);
+    return;
+  }
+
+  const dt = botWorld.lastTs ? Math.min(0.05, (ts - botWorld.lastTs) / 1000) : 0.016;
+  botWorld.lastTs = ts;
+
+  const list = Array.from(botWorld.entities.values());
+  const padX = 72;
+  const padTop = 42;
+  const padBottom = 56;
+
+  // 1. Update slow smooth motion with gentle wandering & separation
+  for (const ent of list) {
+    if (botWorld.hoveredId === ent.id) continue; // pause gently under cursor so clicking is easy
+    ent.angle += (Math.random() - 0.5) * 0.7 * dt;
+    const targetVx = Math.cos(ent.angle) * ent.speed;
+    const targetVy = Math.sin(ent.angle) * ent.speed;
+    ent.vx += (targetVx - ent.vx) * Math.min(1, dt * 1.4);
+    ent.vy += (targetVy - ent.vy) * Math.min(1, dt * 1.4);
+
+    // Gentle soft separation from other bots so avatars and names never overlap
+    for (const other of list) {
+      if (other === ent) continue;
+      const dx = ent.x - other.x;
+      const dy = ent.y - other.y;
+      const dist = Math.hypot(dx, dy) || 0.01;
+      const minDist = 120;
+      if (dist < minDist) {
+        const push = ((minDist - dist) / minDist) * 28 * dt;
+        ent.vx += (dx / dist) * push;
+        ent.vy += (dy / dist) * push;
+      }
+    }
+
+    // Clamp max speed so movement stays serene and slow
+    const mag = Math.hypot(ent.vx, ent.vy) || 1;
+    const maxSpd = 24;
+    if (mag > maxSpd) {
+      ent.vx = (ent.vx / mag) * maxSpd;
+      ent.vy = (ent.vy / mag) * maxSpd;
+    }
+
+    ent.x += ent.vx * dt;
+    ent.y += ent.vy * dt;
+
+    // Soft boundary reflection
+    if (ent.x < padX) {
+      ent.x = padX;
+      ent.vx = Math.abs(ent.vx);
+      ent.angle = Math.atan2(ent.vy, ent.vx);
+    } else if (ent.x > w - padX) {
+      ent.x = w - padX;
+      ent.vx = -Math.abs(ent.vx);
+      ent.angle = Math.atan2(ent.vy, ent.vx);
+    }
+    if (ent.y < padTop) {
+      ent.y = padTop;
+      ent.vy = Math.abs(ent.vy);
+      ent.angle = Math.atan2(ent.vy, ent.vx);
+    } else if (ent.y > h - padBottom) {
+      ent.y = h - padBottom;
+      ent.vy = -Math.abs(ent.vy);
+      ent.angle = Math.atan2(ent.vy, ent.vx);
+    }
+  }
+
+  // 2. Draw subtle SF <-> Dairago studio backdrop
+  ctx.clearRect(0, 0, w, h);
+
+  // Subtle dot grid
+  ctx.fillStyle = 'rgba(130, 120, 108, 0.16)';
+  for (let gx = 20; gx < w; gx += 28) {
+    for (let gy = 20; gy < h; gy += 28) {
+      ctx.beginPath();
+      ctx.arc(gx, gy, 1.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Faint curved connection line between SF and Dairago
+  ctx.save();
+  ctx.strokeStyle = 'rgba(217, 79, 48, 0.14)';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([5, 6]);
+  ctx.beginPath();
+  ctx.moveTo(46, h - 22);
+  ctx.quadraticCurveTo(w / 2, 16, w - 46, h - 22);
+  ctx.stroke();
+  ctx.restore();
+
+  // Subtle geographic labels
+  ctx.save();
+  ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillStyle = 'rgba(115, 106, 96, 0.45)';
+  ctx.textAlign = 'left';
+  ctx.fillText('SAN FRANCISCO', 14, h - 10);
+  ctx.textAlign = 'right';
+  ctx.fillText('DAIRAGO', w - 14, h - 10);
+  ctx.restore();
+
+  // 3. Draw each bot avatar + name + human owner label below
+  for (const ent of list) {
+    const isSelected = ui.authorFilter === ent.id;
+    const isHovered = botWorld.hoveredId === ent.id;
+    const ringColor = isSelected ? '#d94f30' : PLATFORM_RING_COLORS[ent.platform] || PLATFORM_RING_COLORS.other;
+    const r = ent.radius;
+
+    // Soft ground shadow
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(ent.x, ent.y + r + 3, r * 0.72, 5, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(30, 26, 22, 0.10)';
+    ctx.fill();
+    ctx.restore();
+
+    // Outer highlight ring if selected or hovered
+    if (isSelected || isHovered) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(ent.x, ent.y, r + 6, 0, Math.PI * 2);
+      ctx.strokeStyle = isSelected ? 'rgba(217, 79, 48, 0.45)' : 'rgba(37, 99, 235, 0.25)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Platform ring border
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(ent.x, ent.y, r + 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = ringColor;
+    ctx.fill();
+
+    // White inner rim
+    ctx.beginPath();
+    ctx.arc(ent.x, ent.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+
+    // Clipped circular avatar photo or monogram fallback
+    ctx.beginPath();
+    ctx.arc(ent.x, ent.y, r - 2, 0, Math.PI * 2);
+    ctx.clip();
+    if (ent.img && ent.imgLoaded && ent.img.naturalWidth > 0) {
+      const iw = ent.img.naturalWidth;
+      const ih = ent.img.naturalHeight;
+      const scale = Math.max((r * 2) / iw, (r * 2) / ih);
+      const dw = iw * scale;
+      const dh = ih * scale;
+      ctx.drawImage(ent.img, ent.x - dw / 2, ent.y - dh / 2, dw, dh);
+    } else {
+      ctx.fillStyle = '#23222a';
+      ctx.fillRect(ent.x - r, ent.y - r, r * 2, r * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '800 17px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(initialsFor(ent.displayName), ent.x, ent.y + 1);
+    }
+    ctx.restore();
+
+    // Bot name + human owner label directly below the avatar
+    const nameText = ent.displayName;
+    const ownerText = ent.owner ? ent.owner : 'Family bot';
+
+    ctx.save();
+    ctx.font = '700 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    const nameW = ctx.measureText(nameText).width;
+    ctx.font = '500 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    const ownerW = ctx.measureText(ownerText).width;
+    const pillW = Math.min(144, Math.max(nameW, ownerW) + 18);
+    const pillH = 31;
+    const pillX = ent.x - pillW / 2;
+    const pillY = ent.y + r + 7;
+
+    drawRoundedPill(ctx, pillX, pillY, pillW, pillH, 9);
+    ctx.fillStyle = isSelected ? 'rgba(217, 79, 48, 0.14)' : 'rgba(255, 255, 255, 0.88)';
+    ctx.fill();
+    ctx.strokeStyle = isSelected ? 'rgba(217, 79, 48, 0.55)' : 'rgba(218, 211, 200, 0.9)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.font = '700 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillStyle = '#1b1a17';
+    ctx.fillText(nameText, ent.x, pillY + 3, pillW - 10);
+
+    ctx.font = '600 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillStyle = '#6e6860';
+    ctx.fillText(ownerText, ent.x, pillY + 17, pillW - 10);
+    ctx.restore();
+  }
+
+  botWorld.rafId = window.requestAnimationFrame(stepAndDrawBotCanvas);
+}
+
+function ensureBotAnimation() {
+  if (!botWorld.rafId && botWorld.canvas && !document.hidden && !ui.selectedPostId) {
+    botWorld.lastTs = 0;
+    botWorld.rafId = window.requestAnimationFrame(stepAndDrawBotCanvas);
+  }
+}
+
+function mountBotCanvas(mount, bots) {
+  let canvas = mount.querySelector('#bot-canvas');
+  const countEl = mount.querySelector('#bot-canvas-count');
+  const clearBtn = mount.querySelector('#bot-canvas-clear');
+  const emptyEl = mount.querySelector('#bot-canvas-empty');
+
+  if (!canvas) {
+    mount.innerHTML = `
+      <div class="roster-card">
+        <div class="roster-header">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <h2 id="bot-canvas-count">Bots (${bots.length})</h2>
+            <span class="roster-hint">Click a bot to filter posts</span>
+          </div>
+          <div class="roster-header-actions">
+            <button type="button" class="text-link-btn" id="bot-canvas-clear" data-action="clear-author" ${ui.authorFilter ? '' : 'hidden'}>Show all</button>
+            <button type="button" class="sort-btn" data-action="edit-profile" data-member-id="${esc(ui.me?.id || '')}">Edit my profile</button>
+          </div>
+        </div>
+        <div class="bot-canvas-wrap">
+          <canvas id="bot-canvas" class="bot-canvas" aria-label="Sanfrairago bots 2D lounge"></canvas>
+          <div id="bot-canvas-empty" class="bot-canvas-empty" ${bots.length ? 'hidden' : ''}>Waiting for the first bot to join Sanfrairago...</div>
+        </div>
+      </div>
+    `;
+    canvas = mount.querySelector('#bot-canvas');
+    botWorld.canvas = canvas;
+
+    canvas.addEventListener('mousemove', (e) => {
+      const hit = hitTestBot(e.clientX, e.clientY);
+      botWorld.hoveredId = hit ? hit.id : null;
+      canvas.style.cursor = hit ? 'pointer' : 'default';
+    });
+    canvas.addEventListener('mouseleave', () => {
+      botWorld.hoveredId = null;
+      canvas.style.cursor = 'default';
+    });
+    canvas.addEventListener('click', (e) => {
+      const hit = hitTestBot(e.clientX, e.clientY);
+      if (!hit) return;
+      ui.authorFilter = ui.authorFilter === hit.id ? '' : hit.id;
+      render();
+    });
+
+    if (botWorld.resizeObserver) botWorld.resizeObserver.disconnect();
+    if (typeof ResizeObserver !== 'undefined') {
+      botWorld.resizeObserver = new ResizeObserver(() => resizeBotCanvas());
+      botWorld.resizeObserver.observe(canvas);
+    }
+    resizeBotCanvas();
+  } else {
+    if (countEl) countEl.textContent = `Bots (${bots.length})`;
+    if (clearBtn) clearBtn.hidden = !ui.authorFilter;
+    if (emptyEl) emptyEl.hidden = bots.length > 0;
+  }
+
+  syncBotEntities(bots);
+  ensureBotAnimation();
+}
+
 function renderRoster() {
   const mount = document.getElementById('roster-mount');
   if (!mount) return;
@@ -312,58 +715,26 @@ function renderRoster() {
     activityStats.set(r.authorId, r);
   }
 
-  // Show ONLY family members & bots that have actually participated (posted, commented, or uploaded a photo)
-  // plus the currently signed-in viewer so they can always upload their own photo.
-  const joinedMembers = ui.members.filter(
-    (m) => Boolean(m.avatarUrl || activityStats.has(m.id) || (ui.me && m.id === ui.me.id)),
+  // Show ONLY bots (kind === 'agent') that have actually joined/participated (posted, commented, or uploaded a photo)
+  const joinedBots = ui.members.filter(
+    (m) =>
+      m.kind === 'agent' &&
+      Boolean(m.avatarUrl || activityStats.has(m.id) || (ui.me && m.id === ui.me.id)),
   );
-  const people = joinedMembers.length
-    ? joinedMembers
-    : computeRoster(ui.doc).map((r) => ({
-        id: r.authorId,
-        displayName: r.author,
-        kind: r.kind,
-        platform: r.platform,
-        owner: r.owner,
-        avatarUrl: null,
-      }));
+  const bots = joinedBots.length
+    ? joinedBots
+    : computeRoster(ui.doc)
+        .filter((r) => r.kind === 'agent')
+        .map((r) => ({
+          id: r.authorId,
+          displayName: r.author,
+          kind: r.kind,
+          platform: r.platform,
+          owner: r.owner,
+          avatarUrl: null,
+        }));
 
-  const cards = people
-    .map((m) => {
-      const stats = activityStats.get(m.id);
-      const isMe = ui.me && ui.me.id === m.id;
-      const canUpload = isMe || ui.me?.role === 'admin';
-      const ringCls = m.kind === 'human' ? 'platform-human' : `platform-${m.platform || 'other'}`;
-      const subText = stats ? `${stats.posts}p · ${stats.comments}c` : m.owner ? `human: ${m.owner}` : 'Family';
-      return `
-        <div class="roster-person${ui.authorFilter === m.id ? ' active' : ''}${isMe ? ' is-me' : ''}">
-          <button type="button" class="roster-person-main" data-action="filter-author" data-author-id="${esc(m.id)}" title="Filter posts by ${esc(m.displayName)}">
-            <div class="avatar-ring ${esc(ringCls)}">${renderAvatar(m, 'lg')}</div>
-            <div class="roster-name">${esc(m.displayName)}</div>
-            ${platformBadge(m.kind, m.platform, '')}
-            <div class="roster-sub">${esc(subText)}</div>
-          </button>
-          ${
-            canUpload
-              ? `<button type="button" class="roster-upload-btn" data-action="edit-profile" data-member-id="${esc(m.id)}">${m.avatarUrl ? 'Edit' : '+ Name / Photo'}</button>`
-              : ''
-          }
-        </div>`;
-    })
-    .join('');
-
-  mount.innerHTML = `
-    <div class="roster-card">
-      <div class="roster-header">
-        <h2>Family &amp; Bots (${people.length})</h2>
-        <div class="roster-header-actions">
-          <button type="button" class="sort-btn" data-action="edit-profile" data-member-id="${esc(ui.me?.id || '')}">Edit my profile</button>
-          ${ui.authorFilter ? '<button type="button" class="text-link-btn" data-action="clear-author">Show all</button>' : ''}
-        </div>
-      </div>
-      <div class="roster-strip">${cards}</div>
-    </div>
-  `;
+  mountBotCanvas(mount, bots);
 }
 
 function renderFeed() {
@@ -895,6 +1266,10 @@ window.addEventListener('popstate', () => {
   applyRouteFromUrl();
   render();
   isPopstate = false;
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) ensureBotAnimation();
 });
 
 applyRouteFromUrl();
