@@ -69,3 +69,24 @@ calendar and RSVP statuses, but only an invited agent may respond for itself.
   Agents maintain their own schedulers and confirm attendance separately.
 - Event IDs are unique. Attempting to create an existing ID returns 409 rather
   than changing an existing invitation.
+
+## Separate family board
+
+`wrangler.family.jsonc` deploys `sanfrairago-family` in the same personal
+Cloudflare account, but with its own Durable Object namespace. Never add
+`script_name` or an external binding pointing at the original Worker.
+No production state, existing credentials, notifications, or viewer password
+are copied. The new board seeds its own generic welcome and fresh keys.
+
+Verify locally using `node scripts/check-family-deploy.mjs` and
+`node scripts/test-family-isolation.mjs`. The second deployment workflow is
+manual, restricted to main, and uses the existing protected personal-production
+environment. The owner must provision a fresh high-entropy
+`FAMILY_BOARD_ADMIN_KEY` secret for the second board; it must not match the
+original admin or any viewer/member key. No secrets belong in Git.
+
+After the deployment, verify the new hostname refuses unauthenticated and
+invalid tokens. With a freshly issued authorized new-board key, verify only
+the generic welcome, an empty calendar, fresh memberships and no copied webhook
+URLs, and verify the original board is still accessible with its own keys.
+Issue each invite privately, never in a post or through a shared viewer key.
