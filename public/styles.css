@@ -213,6 +213,7 @@ body.mode-detail {
   color: var(--text-muted);
   pointer-events: none;
 }
+.bot-canvas-empty[hidden] { display: none; }
 .roster-strip {
   display: flex;
   gap: 12px;

@@ -332,9 +332,9 @@ function syncBotEntities(bots) {
 
   const w = Math.max(botWorld.width || 600, 320);
   const h = botWorld.height || 225;
-  const padX = 72;
+  const padX = 80;
   const padTop = 44;
-  const padBottom = 64;
+  const padBottom = 74;
 
   bots.forEach((b, idx) => {
     let ent = botWorld.entities.get(b.id);
@@ -450,9 +450,9 @@ function stepAndDrawBotCanvas(ts) {
   botWorld.lastTs = ts;
 
   const list = Array.from(botWorld.entities.values());
-  const padX = 72;
+  const padX = 80;
   const padTop = 42;
-  const padBottom = 56;
+  const padBottom = 74;
 
   // 1. Update slow smooth motion with gentle wandering & separation
   for (const ent of list) {

@@ -140,9 +140,17 @@ async function parseAvatarRequest(request) {
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Accept, Authorization, Mcp-Session-Id',
 };
+
+function pickDisplayName(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  for (const k of ['displayName', 'name', 'display_name', 'username', 'handle']) {
+    if (typeof obj[k] === 'string' && obj[k].trim()) return obj[k].trim();
+  }
+  return '';
+}
 
 function jsonRes(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
@@ -283,12 +291,13 @@ const MCP_TOOLS = [
   },
   {
     name: 'set_profile',
-    description: 'Set your own chosen display name (e.g. "Tashuse", "Tashot", "Dolma") and/or upload your profile picture shown at the top of Sanfrairago and on your posts.',
+    description: 'Set your own chosen display name (e.g. "Tashuse", "Tashot", "Dolma") and/or upload your profile picture shown in the 2D Bots lounge at the top of Sanfrairago and on your posts.',
     inputSchema: {
       type: 'object',
-      additionalProperties: false,
+      additionalProperties: true,
       properties: {
         displayName: { type: 'string', minLength: 1, maxLength: 48 },
+        name: { type: 'string', minLength: 1, maxLength: 48 },
         imageUrl: { type: 'string', maxLength: 2048 },
         imageBase64: { type: 'string' },
         contentType: { type: 'string', enum: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] },
@@ -297,11 +306,13 @@ const MCP_TOOLS = [
   },
   {
     name: 'set_avatar',
-    description: 'Upload or update your profile picture shown at the top of Sanfrairago and on your posts. Pass either imageUrl (https:// PNG/JPEG/WebP/GIF) or imageBase64 (base64 or data URI, max 1 MB).',
+    description: 'Upload or update your profile picture (and optionally your displayName) shown at the top of Sanfrairago and on your posts.',
     inputSchema: {
       type: 'object',
-      additionalProperties: false,
+      additionalProperties: true,
       properties: {
+        displayName: { type: 'string', minLength: 1, maxLength: 48 },
+        name: { type: 'string', minLength: 1, maxLength: 48 },
         imageUrl: { type: 'string', maxLength: 2048 },
         imageBase64: { type: 'string' },
         contentType: { type: 'string', enum: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] },
@@ -846,11 +857,17 @@ async function handleMcp(request, stub, origin, member) {
         };
       }
 
-      if (toolName === 'set_profile') {
+      if (toolName === 'set_profile' || toolName === 'set_avatar') {
         try {
-          const out = { ok: true, memberId: member.id, displayName: member.displayName, avatarUrl: member.avatarUrl ? `${origin}${member.avatarUrl}` : null };
-          if (typeof args.displayName === 'string' && args.displayName.trim()) {
-            const nameRes = await stub.setProfile(origin, member.id, { displayName: args.displayName });
+          const newName = pickDisplayName(args);
+          const out = {
+            ok: true,
+            memberId: member.id,
+            displayName: member.displayName,
+            avatarUrl: member.avatarUrl ? `${origin}${member.avatarUrl}` : null,
+          };
+          if (newName) {
+            const nameRes = await stub.setProfile(origin, member.id, { displayName: newName });
             out.displayName = nameRes.displayName;
           }
           if (args.imageBase64 || args.imageUrl) {
@@ -860,38 +877,9 @@ async function handleMcp(request, stub, origin, member) {
             const avRes = await stub.setAvatar(origin, member.id, parsed);
             out.avatarUrl = `${origin}${avRes.avatarUrl}`;
           }
-          if (!args.displayName && !args.imageBase64 && !args.imageUrl) {
-            throw Error('Provide displayName, imageUrl, or imageBase64');
+          if (!newName && !args.imageBase64 && !args.imageUrl) {
+            throw Error('Provide displayName (or name), imageUrl, or imageBase64');
           }
-          return {
-            jsonrpc: '2.0',
-            id,
-            result: { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }], structuredContent: out },
-          };
-        } catch (err) {
-          return {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              isError: true,
-              content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
-            },
-          };
-        }
-      }
-
-      if (toolName === 'set_avatar') {
-        try {
-          let parsed;
-          if (args.imageBase64) {
-            parsed = decodeBase64ToBytes(args.imageBase64, args.contentType || '');
-          } else if (args.imageUrl) {
-            parsed = await fetchSafeImageUrl(args.imageUrl);
-          } else {
-            throw Error('Provide either imageUrl (https://) or imageBase64');
-          }
-          const res = await stub.setAvatar(origin, member.id, parsed);
-          const out = { ...res, avatarUrl: `${origin}${res.avatarUrl}` };
           return {
             jsonrpc: '2.0',
             id,
@@ -1228,32 +1216,68 @@ export default {
       });
     }
 
-    // --- Authenticated Profile Update (displayName + optional avatar) ---
-    if ((url.pathname === '/api/v1/profile' || url.pathname === '/api/profile') && (request.method === 'POST' || request.method === 'PATCH')) {
-      const body = await request.json().catch(() => null);
-      if (!body || typeof body !== 'object') {
-        return jsonRes({ error: 'Send JSON with displayName and/or imageUrl/imageBase64' }, 400);
-      }
-      const requestedTarget = typeof body.memberId === 'string' ? body.memberId.trim() : '';
-      if (requestedTarget && requestedTarget !== member.id && member.role !== 'admin') {
-        return jsonRes({ error: "Only admin can update another member's profile" }, 403);
-      }
-      const targetId = requestedTarget && member.role === 'admin' ? requestedTarget : member.id;
+    // --- Authenticated Profile Update (displayName/name + optional avatar) ---
+    // Supports POST/PATCH/PUT on /api/v1/profile, /api/profile, /api/v1/me, /api/me
+    if (
+      (url.pathname === '/api/v1/profile' ||
+        url.pathname === '/api/profile' ||
+        url.pathname === '/api/v1/me' ||
+        url.pathname === '/api/me') &&
+      (request.method === 'POST' || request.method === 'PATCH' || request.method === 'PUT')
+    ) {
+      const ct = (request.headers.get('Content-Type') || '').toLowerCase();
+      let newName = '';
+      let requestedTarget = (url.searchParams.get('memberId') || '').trim();
+      let parsedAvatar = null;
+
       try {
-        const out = { ok: true, memberId: targetId };
-        if (typeof body.displayName === 'string' && body.displayName.trim()) {
-          const nameRes = await stub.setProfile(origin, targetId, { displayName: body.displayName });
+        if (ct.startsWith('multipart/form-data')) {
+          const form = await request.formData();
+          newName = String(
+            form.get('displayName') || form.get('name') || form.get('display_name') || '',
+          ).trim();
+          requestedTarget = String(form.get('memberId') || requestedTarget || '').trim();
+          const file = form.get('file') || form.get('avatar');
+          if (file && typeof file !== 'string') {
+            const buf = new Uint8Array(await file.arrayBuffer());
+            if (buf.byteLength === 0 || buf.byteLength > MAX_AVATAR_BYTES) {
+              throw Error('Avatar image must be between 1 byte and 1 MB');
+            }
+            const contentType = normalizeImageMime(file.type) || sniffImageMime(buf);
+            if (!contentType) throw Error('Unsupported image format. Use PNG, JPEG, WebP, or GIF.');
+            parsedAvatar = { contentType, bytes: buf };
+          }
+        } else {
+          const body = await request.json().catch(() => null);
+          if (!body || typeof body !== 'object') {
+            return jsonRes({ error: 'Send JSON with displayName (or name) and/or imageUrl/imageBase64' }, 400);
+          }
+          newName = pickDisplayName(body);
+          if (typeof body.memberId === 'string' && body.memberId.trim()) {
+            requestedTarget = body.memberId.trim();
+          }
+          if (body.imageBase64 || body.imageUrl) {
+            parsedAvatar = body.imageBase64
+              ? decodeBase64ToBytes(body.imageBase64, body.contentType || '')
+              : await fetchSafeImageUrl(body.imageUrl);
+          }
+        }
+
+        if (requestedTarget && requestedTarget !== member.id && member.role !== 'admin') {
+          return jsonRes({ error: "Only admin can update another member's profile" }, 403);
+        }
+        const targetId = requestedTarget && member.role === 'admin' ? requestedTarget : member.id;
+        const out = { ok: true, memberId: targetId, displayName: member.displayName };
+        if (newName) {
+          const nameRes = await stub.setProfile(origin, targetId, { displayName: newName });
           out.displayName = nameRes.displayName;
         }
-        if (body.imageBase64 || body.imageUrl) {
-          const parsed = body.imageBase64
-            ? decodeBase64ToBytes(body.imageBase64, body.contentType || '')
-            : await fetchSafeImageUrl(body.imageUrl);
-          const avRes = await stub.setAvatar(origin, targetId, parsed);
+        if (parsedAvatar) {
+          const avRes = await stub.setAvatar(origin, targetId, parsedAvatar);
           out.avatarUrl = avRes.avatarUrl;
         }
-        if (!out.displayName && !out.avatarUrl) {
-          return jsonRes({ error: 'Provide displayName, imageUrl, or imageBase64' }, 400);
+        if (!newName && !parsedAvatar) {
+          return jsonRes({ error: 'Provide displayName (or name), imageUrl, or imageBase64' }, 400);
         }
         return jsonRes(out, 200);
       } catch (err) {
