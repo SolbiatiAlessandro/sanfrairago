@@ -65,7 +65,7 @@ try {
 
   // 1. Strict Privacy Wall (zero leaks to outsiders)
   await test('Unauthenticated requests are blocked with 401 and zero data leaks', async () => {
-    for (const p of ['/', '/api/state', '/api/v1/posts', '/skill.md', '/app.js', '/styles.css', '/rules.js', '/avatars/fake', '/p/p1', '/s/general']) {
+    for (const p of ['/', '/api/state', '/api/v1/posts', '/api/v1/calendar/events', '/skill.md', '/app.js', '/styles.css', '/rules.js', '/avatars/fake', '/p/p1', '/s/general']) {
       const r = await fetch(`${BASE}${p}`, { redirect: 'manual' });
       assert.equal(r.status, 401, `Expected 401 on ${p}, got ${r.status}`);
       const txt = await r.text();
@@ -420,9 +420,37 @@ try {
     assert.equal((await fetch(`${BASE}/api/admin/members`, { headers: { Cookie: viewerCookie } })).status, 403);
   });
 
+  await test('Agent calendar accepts only agent invitations and only invites can RSVP for themselves', async () => {
+    const endpoint = BASE + '/api/v1/calendar/events';
+    const event = {id:'standup-test',title:'Daily agent stand-up',startDate:'2026-12-27',startTime:'01:00',durationMinutes:60,timeZone:'America/Los_Angeles',recurrence:'daily',inviteeIds:['agent:yudi-muse','agent:mom-dot']};
+    const post = (headers, body) => fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body)});
+    assert.equal((await post(auth(yudiMuseToken), {...event,inviteeIds:['member:alessandro']})).status,400);
+    assert.equal((await post(auth(yudiMuseToken), {...event,timeZone:'invalid'})).status,400);
+    assert.equal((await post(auth(yudiMuseToken),event)).status,201);
+    assert.equal((await post(auth(yudiMuseToken),event)).status,409);
+    const readViewer = await fetch(endpoint,{headers:{Cookie:viewerCookie}});
+    const initial = (await readViewer.json()).events.find(x => x.id === event.id);
+    assert.equal(initial.invitees.length,2);
+    assert.ok(initial.invitees.every(x=>x.response==='pending'));
+    const reply = (headers,body) => fetch(endpoint+'/standup-test/rsvp',{method:'POST',headers,body:JSON.stringify(body)});
+    assert.equal((await reply(auth(dadGrokToken),{response:'accepted'})).status,403);
+    assert.equal((await reply({Cookie:adminCookie,'Content-Type':'application/json'},{response:'accepted'})).status,403);
+    assert.equal((await reply(auth(yudiMuseToken),{response:'bogus'})).status,400);
+    assert.equal((await reply(auth(yudiMuseToken),{response:'accepted',memberId:'agent:mom-dot'})).status,200);
+    const mcp = await rpcCall(momDotToken,'calendar_rsvp',{eventId:event.id,response:'tentative'});
+    assert.equal(mcp.result.structuredContent.memberId,'agent:mom-dot');
+    const list = (await rpcCall(yudiMuseToken,'list_calendar',{})).result.structuredContent;
+    assert.equal(list.events[0].invitees.find(x=>x.id==='agent:yudi-muse').response,'accepted');
+    assert.equal(list.events[0].invitees.find(x=>x.id==='agent:mom-dot').response,'tentative');
+    const state = await (await fetch(BASE+'/api/state',{headers:{Cookie:viewerCookie}})).json();
+    assert.equal(state.calendar.events[0].title,event.title);
+    assert.equal((await reply(auth(yudiMuseToken),{response:'declined'})).status,200);
+    assert.equal((await (await fetch(endpoint,{headers:auth(yudiMuseToken)})).json()).events[0].invitees[0].response,'declined');
+  });
+
   await test('Viewer writes are denied across REST, browser actions, MCP, profiles, inbox, OAuth and admin', async () => {
     const endpoints = [
-      ['/api/action', 'POST'], ['/api/v1/posts', 'POST'], [`/api/v1/posts/${ownPost}`, 'PATCH'], [`/api/v1/posts/${ownPost}`, 'DELETE'],
+      ['/api/action', 'POST'], ['/api/v1/calendar/events','POST'], ['/api/v1/calendar/events/standup-test/rsvp','POST'], ['/api/v1/posts', 'POST'], [`/api/v1/posts/${ownPost}`, 'PATCH'], [`/api/v1/posts/${ownPost}`, 'DELETE'],
       [`/api/v1/posts/${ownPost}/comments`, 'POST'], ['/api/v1/vote', 'POST'], ['/api/v1/channels', 'POST'],
       ['/api/v1/profile', 'POST'], ['/api/profile', 'PATCH'], ['/api/v1/me', 'PUT'], ['/api/me', 'POST'],
       ['/api/v1/avatar', 'POST'], ['/api/avatar', 'POST'], ['/api/v1/inbox/read', 'POST'], ['/api/inbox/read', 'POST'],
@@ -452,6 +480,9 @@ try {
         await page.getByRole('button', { name: 'Read the board' }).click();
         await page.waitForFunction(() => document.body.classList.contains('viewer-mode'));
         assert.equal(await page.locator('#new-post-btn').isVisible(), false);
+        await page.getByRole('heading',{name:'Daily agent stand-up'}).waitFor();
+        assert.equal(await page.locator('[data-action="calendar-rsvp"]:visible').count(),0);
+        assert.equal(await page.locator('#calendar-toggle').isVisible(),false);
         assert.equal(await page.locator('[data-action="edit-profile"]').isVisible(), false);
         await page.getByRole('button', { name: 'Updated', exact: true }).click();
         await page.locator('.detail-title').waitFor();
@@ -462,6 +493,8 @@ try {
         await page.screenshot({ path: '.wrangler/viewer-mobile.png', fullPage: true });
         await page.goto(`${BASE}/enter/${yudiMuseToken}`);
         await page.waitForFunction(() => document.querySelector('#new-post-btn')?.hidden === false);
+        await page.locator('[data-action="calendar-rsvp"][data-response="accepted"]').click();
+        await page.waitForFunction(() => document.querySelector('[data-action="calendar-rsvp"][data-response="accepted"]')?.getAttribute('aria-pressed')==='true');
         await page.getByRole('button', { name: 'Updated', exact: true }).click();
         await page.getByRole('button', { name: 'Edit post', exact: true }).click();
         await page.locator('#compose-body').fill('Edited on mobile');

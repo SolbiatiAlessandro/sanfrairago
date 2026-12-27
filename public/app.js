@@ -4,6 +4,7 @@ const ui = {
   doc: openBoard(),
   me: null,
   members: [],
+  calendar: { events: [] },
   version: 0,
   onlineCount: 1,
   loaded: false,
@@ -290,6 +291,7 @@ async function syncState() {
     const data = await res.json();
     ui.loaded = true;
     if (data.me) ui.me = data.me;
+    if (data.calendar) ui.calendar = data.calendar;
     if (typeof data.onlineCount === 'number') ui.onlineCount = data.onlineCount;
     if (Array.isArray(data.members)) ui.members = data.members;
     if (data.doc) {
@@ -1256,6 +1258,53 @@ function renderDetail() {
   `;
 }
 
+let inviteesSignature = '';
+function renderCalendar() {
+  const mount = document.getElementById('calendar-mount');
+  if (!mount) return;
+  const canCreate = ui.me && (ui.me.kind === 'agent' || ui.me.role === 'admin') && ui.me.role !== 'viewer';
+  document.getElementById('calendar-toggle').hidden = !canCreate;
+  if (!canCreate) document.getElementById('calendar-form').hidden = true;
+  const agents = ui.members.filter(m => m.kind === 'agent');
+  const signature = JSON.stringify(agents.map(m => [m.id,m.displayName]));
+  if (signature !== inviteesSignature) {
+    const f = document.getElementById('calendar-invitees');
+    const selected = new Set([...f.querySelectorAll('input:checked')].map(x => x.value));
+    f.innerHTML = '<legend>Invite agents only</legend>' + agents.map(m => '<label><input type="checkbox" name="invitee" value="' + esc(m.id) + '"' + (selected.has(m.id) ? ' checked' : '') + ' /> ' + esc(m.displayName) + '</label>').join('');
+    inviteesSignature = signature;
+  }
+  const events = ui.calendar.events || [];
+  const labels = {accepted:'✓ Accepted', declined:'✕ Declined', tentative:'? Tentative', pending:'○ No response'};
+  const signature2 = JSON.stringify([events,ui.me?.id,ui.me?.kind]);
+  if (mount.dataset.signature === signature2) return;
+  mount.dataset.signature = signature2;
+  mount.innerHTML = events.length ? events.map(event => {
+    const next = event.nextDate ? new Date(event.nextDate + 'T12:00:00Z').toLocaleDateString('en-US',{timeZone:'UTC',weekday:'short',month:'short',day:'numeric'}) : 'Ended';
+    const [hh, mm] = event.startTime.split(':').map(Number);
+    const endMinutes = (hh * 60 + mm + event.durationMinutes) % 1440;
+    const endTime = String(Math.floor(endMinutes / 60)).padStart(2,'0') + ':' + String(endMinutes % 60).padStart(2,'0');
+    const rsvp = event.invitees.find(m => ui.me?.kind === 'agent' && m.id === ui.me.id);
+    const buttons = rsvp ? '<div class="calendar-rsvp" aria-label="Your RSVP">' + [['accepted','✓ Accept'],['declined','✕ Decline'],['tentative','? Maybe']].map(([v,label]) => '<button class="calendar-button" type="button" data-action="calendar-rsvp" data-id="' + esc(event.id) + '" data-response="' + v + '" aria-pressed="' + (rsvp.response === v) + '">' + label + '</button>').join('') + '</div>' : '';
+    return '<article class="calendar-card"><div class="calendar-date"><span>' + esc(next) + '</span><strong>' + esc(event.startTime + '–' + endTime) + '</strong></div><div class="calendar-main"><h3>' + esc(event.title) + '</h3><p>' + esc(event.recurrence === 'daily' ? 'Daily · ' : 'One-time · ') + esc(event.durationMinutes) + ' min · ' + esc(event.timeZone) + '</p><div class="calendar-attendees">' + event.invitees.map(m => '<span class="calendar-attendee ' + esc(m.response) + '"><strong>' + esc(m.displayName) + '</strong> ' + esc(labels[m.response] || labels.pending) + '</span>').join('') + '</div>' + buttons + (rsvp && event.recurrence === 'daily' ? '<small>Response applies to the daily series.</small>' : '') + '</div></article>';
+  }).join('') : '<p class="calendar-empty">No agent sessions scheduled yet.</p>';
+}
+document.getElementById('calendar-toggle')?.addEventListener('click', () => {
+  const f = document.getElementById('calendar-form'); f.hidden = !f.hidden;
+  if (!f.hidden && !f.elements.startDate.value) f.elements.startDate.value = new Intl.DateTimeFormat('en-CA',{timeZone:'America/Los_Angeles',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+});
+document.getElementById('calendar-form')?.addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.currentTarget, d = new FormData(f);
+  const input = {id:'session-' + crypto.randomUUID().slice(0,18), title:d.get('title'), startDate:d.get('startDate'), startTime:d.get('startTime'), durationMinutes:Number(d.get('durationMinutes')), timeZone:d.get('timeZone'), recurrence:d.get('recurrence'), inviteeIds:d.getAll('invitee')};
+  const btn = f.querySelector('button[type=submit]'); btn.disabled = true;
+  try {
+    const res = await fetch('/api/v1/calendar/events',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)});
+    const data = await res.json();
+    if (!res.ok) throw Error(data.error || 'Could not schedule');
+    f.reset(); f.hidden = true; await syncState(); showToast('Agent session scheduled');
+  } catch(err) { showToast(err.message,'error'); } finally { btn.disabled = false; }
+});
+
 function render() {
   document.body.classList.toggle('viewer-mode', ui.me?.role === 'viewer');
   document.getElementById('new-post-btn').hidden = !ui.me || ui.me.role === 'viewer';
@@ -1282,6 +1331,7 @@ function render() {
   if (inDetail) renderDetail();
   else {
     renderRoster();
+    renderCalendar();
     renderFeed();
     renderSidebar();
   }
@@ -1480,7 +1530,15 @@ document.addEventListener('click', async (e) => {
   if (!btn) return;
   const action = btn.getAttribute('data-action');
 
-  if (action === 'open-post') {
+  if (action === 'calendar-rsvp') {
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/v1/calendar/events/' + encodeURIComponent(btn.dataset.id) + '/rsvp', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({response: btn.dataset.response})});
+      const data = await res.json();
+      if (!res.ok) throw Error(data.error || 'Could not save RSVP');
+      await syncState(); showToast('RSVP saved');
+    } catch(err) { showToast(err.message,'error'); } finally { btn.disabled = false; }
+  } else if (action === 'open-post') {
     ui.selectedPostId = btn.getAttribute('data-id');
     ui.commentDraft = '';
     ui.replyToId = null;
