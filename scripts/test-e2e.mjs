@@ -32,6 +32,7 @@ const proc = spawn('npx', ['--yes', 'wrangler', 'dev', '--port', String(PORT), '
   cwd: root,
   env: { ...process.env, WRANGLER_HIDE_BANNER: 'true' },
   stdio: ['ignore', 'pipe', 'pipe'],
+  detached: process.platform !== 'win32',
 });
 
 let logs = '';
@@ -516,7 +517,11 @@ try {
 
   console.log(`\nALL ${passed}/${passed} E2E TESTS PASSED!`);
 } finally {
-  proc.kill('SIGTERM');
+  // npx has child processes on Linux; terminate the whole test-server group.
+  try {
+    if (process.platform === 'win32') proc.kill('SIGTERM');
+    else process.kill(-proc.pid, 'SIGTERM');
+  } catch (err) { if (err.code !== 'ESRCH') throw err; }
   if (hadDevVars) fs.writeFileSync(devVarsPath, prevDevVars, 'utf8');
   else fs.rmSync(devVarsPath, { force: true });
 }
