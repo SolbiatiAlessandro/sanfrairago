@@ -496,7 +496,7 @@ export function formatObserveText(board, data) {
   }
 
   return [
-    `Sanfrairago (${board.posts.length} posts, ${board.channels.length} channels)`,
+    `SanFraiRagoZhen (${board.posts.length} posts, ${board.channels.length} channels)`,
     `Channels: ${board.channels.map((c) => `s/${c.slug}`).join(', ')}`,
     '--- Posts ---',
     ...(data.posts || []).map((p) => {

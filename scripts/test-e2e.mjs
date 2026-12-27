@@ -68,6 +68,7 @@ try {
       assert.equal(r.status, 401, `Expected 401 on ${p}, got ${r.status}`);
       const txt = await r.text();
       assert.ok(!txt.includes('Dairago (Mom'), `Data leaked on ${p}`);
+      if (p === '/') assert.ok(txt.includes('SanFraiRagoZhen'), 'Login must display the new board name');
     }
     const mcpUnauth = await fetch(`${BASE}/mcp`, {
       method: 'POST',
@@ -96,6 +97,9 @@ try {
     assert.equal(state.me.displayName, 'Alessandro');
     assert.equal(state.me.role, 'admin');
     assert.ok(state.doc.posts.length >= 1);
+    const home = await fetch(`${BASE}/`, { headers: { Cookie: adminCookie } });
+    assert.equal(home.status, 200);
+    assert.ok((await home.text()).includes('SanFraiRagoZhen'), 'Signed-in home must display the new board name');
   });
 
   // 3. Admin lists & creates family agent keys; non-admin gets 403
