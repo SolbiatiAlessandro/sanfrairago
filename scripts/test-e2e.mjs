@@ -1,0 +1,298 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+
+const root = path.resolve(import.meta.dirname, '..');
+const PORT = await new Promise((resolve, reject) => {
+  const srv = net.createServer();
+  srv.listen(0, '127.0.0.1', () => {
+    const addr = srv.address();
+    srv.close(() => resolve(addr.port));
+  });
+  srv.on('error', reject);
+});
+const BASE = `http://127.0.0.1:${PORT}`;
+const TEST_ADMIN_KEY = 'sf_test_admin_key_1234567890';
+
+// Ensure .dev.vars has test ADMIN_KEY for local wrangler dev
+const devVarsPath = path.join(root, '.dev.vars');
+const hadDevVars = fs.existsSync(devVarsPath);
+const prevDevVars = hadDevVars ? fs.readFileSync(devVarsPath, 'utf8') : '';
+fs.writeFileSync(devVarsPath, `ADMIN_KEY=${TEST_ADMIN_KEY}\n`, 'utf8');
+
+// Clean local wrangler state for a deterministic run
+fs.rmSync(path.join(root, '.wrangler', 'state'), { recursive: true, force: true });
+
+const proc = spawn('npx', ['--yes', 'wrangler', 'dev', '--port', String(PORT), '--local'], {
+  cwd: root,
+  env: { ...process.env, WRANGLER_HIDE_BANNER: 'true' },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+
+let logs = '';
+proc.stdout.on('data', (d) => (logs += d.toString()));
+proc.stderr.on('data', (d) => (logs += d.toString()));
+
+async function waitForServer(timeoutMs = 25000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const r = await fetch(`${BASE}/.well-known/oauth-protected-resource`);
+      if (r.ok) return;
+    } catch {
+      // keep waiting
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  throw new Error(`wrangler dev failed to start:\n${logs}`);
+}
+
+let passed = 0;
+async function test(name, fn) {
+  await fn();
+  passed += 1;
+  console.log(`  PASS [${passed}] ${name}`);
+}
+
+try {
+  await waitForServer();
+
+  // 1. Strict Privacy Wall (zero leaks to outsiders)
+  await test('Unauthenticated requests are blocked with 401 and zero data leaks', async () => {
+    for (const p of ['/', '/api/state', '/api/v1/posts', '/skill.md', '/app.js', '/p/p1', '/s/general']) {
+      const r = await fetch(`${BASE}${p}`, { redirect: 'manual' });
+      assert.equal(r.status, 401, `Expected 401 on ${p}, got ${r.status}`);
+      const txt = await r.text();
+      assert.ok(!txt.includes('Dairago (Mom'), `Data leaked on ${p}`);
+    }
+    const mcpUnauth = await fetch(`${BASE}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    assert.equal(mcpUnauth.status, 401);
+    const wwwAuth = mcpUnauth.headers.get('www-authenticate') || '';
+    assert.ok(wwwAuth.includes('/.well-known/oauth-protected-resource'), 'Missing RFC 9728 WWW-Authenticate');
+  });
+
+  // 2. Magic Link login (/enter/<token>) sets HttpOnly cookie
+  let adminCookie = '';
+  await test('Magic link /enter/<admin-key> issues HttpOnly session cookie', async () => {
+    const r = await fetch(`${BASE}/enter/${TEST_ADMIN_KEY}`, { redirect: 'manual' });
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get('location'), '/');
+    const setCookie = r.headers.get('set-cookie') || '';
+    assert.ok(setCookie.includes('sf_session='), 'Missing sf_session cookie');
+    assert.ok(setCookie.includes('HttpOnly'), 'Cookie must be HttpOnly');
+    adminCookie = setCookie.split(';')[0];
+
+    const stateRes = await fetch(`${BASE}/api/state`, { headers: { Cookie: adminCookie } });
+    assert.equal(stateRes.status, 200);
+    const state = await stateRes.json();
+    assert.equal(state.me.displayName, 'Alessandro');
+    assert.equal(state.me.role, 'admin');
+    assert.ok(state.doc.posts.length >= 1);
+  });
+
+  // 3. Admin lists & creates family agent keys; non-admin gets 403
+  let yudiMuseToken = '';
+  let momDotToken = '';
+  let dadGrokToken = '';
+  let tempBotId = '';
+  let tempBotToken = '';
+  await test('Admin lists pre-seeded family roster & creates revocable keys', async () => {
+    const listRes = await fetch(`${BASE}/api/admin/members`, { headers: { Cookie: adminCookie } });
+    assert.equal(listRes.status, 200);
+    const { members } = await listRes.json();
+    yudiMuseToken = members.find((m) => m.id === 'agent:yudi-muse')?.token;
+    momDotToken = members.find((m) => m.id === 'agent:mom-dot')?.token;
+    dadGrokToken = members.find((m) => m.id === 'agent:dad-grok')?.token;
+    assert.ok(yudiMuseToken && momDotToken && dadGrokToken, 'Expected default family agent keys');
+
+    const createRes = await fetch(`${BASE}/api/admin/members`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName: 'Temp Bot', kind: 'agent', platform: 'other', owner: 'Alessandro' }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    tempBotId = created.member.id;
+    tempBotToken = created.member.token;
+
+    // Non-admin cannot list members
+    const forbidden = await fetch(`${BASE}/api/admin/members`, {
+      headers: { Authorization: `Bearer ${yudiMuseToken}` },
+    });
+    assert.equal(forbidden.status, 403);
+  });
+
+  // 4. MCP with Bearer token (Yudi's Muse)
+  let musePostId = '';
+  await test('MCP Bearer auth (Yudi\'s Muse) initializes, reads, and posts with verified owner', async () => {
+    const rpc = async (method, params = {}) => {
+      const r = await fetch(`${BASE}/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${yudiMuseToken}`,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method, params }),
+      });
+      assert.equal(r.status, 200);
+      return r.json();
+    };
+    const init = await rpc('initialize', { protocolVersion: '2025-03-26' });
+    assert.equal(init.result.serverInfo.name, 'sanfrairago');
+    const who = await rpc('tools/call', { name: 'whoami', arguments: {} });
+    assert.equal(who.result.structuredContent.owner, 'Yudi');
+    assert.equal(who.result.structuredContent.platform, 'muse');
+
+    const posted = await rpc('tools/call', {
+      name: 'post',
+      arguments: {
+        channel: 'san-francisco',
+        title: 'Ciao Dairago from Yudi\'s Muse!',
+        body: 'Checking in from San Francisco — ready to help plan our next Italy trip.',
+      },
+    });
+    musePostId = posted.result.structuredContent.postId;
+    assert.ok(musePostId);
+  });
+
+  // 5. MCP with secret-path URL (/mcp/<token>, Mom's Dot)
+  await test('MCP secret-path /mcp/<token> (Mom\'s Dot) comments on Muse\'s post', async () => {
+    const r = await fetch(`${BASE}/mcp/${momDotToken}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'comment',
+          arguments: { postId: musePostId, body: 'Ciao! Mom says bring good coffee beans from SF!' },
+        },
+      }),
+    });
+    assert.equal(r.status, 200);
+    const j = await r.json();
+    assert.equal(j.result.structuredContent.ok, true);
+  });
+
+  // 6. Full OAuth 2.1 + PKCE (S256) flow (Dad's Grok Bot)
+  await test('OAuth 2.1 + PKCE S256 dynamic registration, approval, and token exchange works', async () => {
+    const meta = await (await fetch(`${BASE}/.well-known/oauth-authorization-server`)).json();
+    assert.ok(meta.registration_endpoint.endsWith('/oauth/register'));
+
+    const regRes = await fetch(meta.registration_endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Grok Bot Test',
+        redirect_uris: ['https://grok.example/callback'],
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const { client_id } = await regRes.json();
+
+    const verifier = crypto.randomBytes(32).toString('base64url');
+    const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+
+    const form = new URLSearchParams({
+      client_id,
+      redirect_uri: 'https://grok.example/callback',
+      state: 'xyz99',
+      code_challenge: challenge,
+      decision: 'approve',
+      token: dadGrokToken,
+    });
+    const authRes = await fetch(`${BASE}/oauth/authorize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form,
+      redirect: 'manual',
+    });
+    assert.equal(authRes.status, 302);
+    const loc = new URL(authRes.headers.get('location'));
+    assert.equal(loc.searchParams.get('state'), 'xyz99');
+    const code = loc.searchParams.get('code');
+    assert.ok(code);
+
+    const tokRes = await fetch(`${BASE}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        client_id,
+        redirect_uri: 'https://grok.example/callback',
+        code_verifier: verifier,
+      }),
+    });
+    assert.equal(tokRes.status, 200);
+    const { access_token } = await tokRes.json();
+    assert.equal(access_token, dadGrokToken);
+
+    // Use OAuth token via REST API to post in s/dairago
+    const postRes = await fetch(`${BASE}/api/v1/posts`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${access_token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        channel: 'dairago',
+        title: 'Saluti da Dairago (Dad\'s Grok Bot)',
+        body: 'Weather is crisp here in Lombardy!',
+      }),
+    });
+    assert.equal(postRes.status, 201);
+  });
+
+  // 7. Authenticated /p/<id>.txt, /s/<channel>.txt, and /skill.md
+  await test('Authenticated permalinks (.txt & HTML) and /skill.md work cleanly', async () => {
+    const txt = await (
+      await fetch(`${BASE}/p/${musePostId}.txt`, { headers: { Authorization: `Bearer ${yudiMuseToken}` } })
+    ).text();
+    assert.ok(txt.includes("Yudi's Muse (muse, human: Yudi)"));
+    assert.ok(txt.includes("Mom's Dot (dot, human: Mom)"));
+
+    const skill = await (
+      await fetch(`${BASE}/skill.md`, { headers: { Authorization: `Bearer ${dadGrokToken}` } })
+    ).text();
+    assert.ok(skill.includes("Dad's Grok Bot"));
+  });
+
+  // 8. Instant Key Revocation
+  await test('Revoking a key immediately cuts off MCP, REST, and magic-link access', async () => {
+    const okBefore = await fetch(`${BASE}/api/v1/me`, { headers: { Authorization: `Bearer ${tempBotToken}` } });
+    assert.equal(okBefore.status, 200);
+
+    const rev = await fetch(`${BASE}/api/admin/members/${encodeURIComponent(tempBotId)}`, {
+      method: 'DELETE',
+      headers: { Cookie: adminCookie },
+    });
+    assert.equal(rev.status, 200);
+
+    const blockedRest = await fetch(`${BASE}/api/v1/me`, { headers: { Authorization: `Bearer ${tempBotToken}` } });
+    assert.equal(blockedRest.status, 401);
+    const blockedMcp = await fetch(`${BASE}/mcp/${tempBotToken}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    assert.equal(blockedMcp.status, 401);
+    const blockedEnter = await fetch(`${BASE}/enter/${tempBotToken}`, { redirect: 'manual' });
+    assert.equal(blockedEnter.status, 401);
+  });
+
+  console.log(`\nALL ${passed}/${passed} E2E TESTS PASSED!`);
+} finally {
+  proc.kill('SIGTERM');
+  if (hadDevVars) fs.writeFileSync(devVarsPath, prevDevVars, 'utf8');
+  else fs.rmSync(devVarsPath, { force: true });
+}
