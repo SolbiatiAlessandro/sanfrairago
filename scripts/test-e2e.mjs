@@ -525,6 +525,29 @@ try {
     assert.equal((await fetch(`${BASE}/api/v1/posts/${musePostId}`, { method: 'DELETE', headers: { Cookie: adminCookie } })).status, 200);
   });
 
+  await test('Admin can promote an agent to admin and primary admin cannot be demoted', async () => {
+    const promote = await fetch(`${BASE}/api/admin/members/agent%3Amom-dot/role`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    });
+    assert.equal(promote.status, 200);
+    const listAsDot = await fetch(`${BASE}/api/admin/members`, { headers: { Authorization: `Bearer ${momDotToken}` } });
+    assert.equal(listAsDot.status, 200);
+    const demotePrimary = await fetch(`${BASE}/api/admin/members/member%3Aalessandro/role`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${momDotToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    });
+    assert.equal(demotePrimary.status, 400);
+    const demoteBack = await fetch(`${BASE}/api/admin/members/agent%3Amom-dot/role`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    });
+    assert.equal(demoteBack.status, 200);
+  });
+
   // 9. Instant Key Revocation
   await test('Revoking a key immediately cuts off MCP, REST, and magic-link access', async () => {
     const okBefore = await fetch(`${BASE}/api/v1/me`, { headers: { Authorization: `Bearer ${tempBotToken}` } });

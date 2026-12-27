@@ -20,6 +20,7 @@ import {
 } from './auth.js';
 
 const PRESENCE_TTL_MS = 45 * 1000;
+const LAST_SEEN_PERSIST_INTERVAL_MS = 30 * 60 * 1000; // Persist last_seen_at to SQLite at most once per 30m per member (keeps RAM fresh every request)
 const OAUTH_CODE_TTL_MS = 5 * 60 * 1000;
 const MCP_PROTOCOL_VERSION = '2025-03-26';
 const MAX_AVATAR_BYTES = 1_000_000;
@@ -357,6 +358,12 @@ export class SanfrairagoHouse extends DurableObject {
   #cachedDoc = null;
   #version = 0;
   #presence = new Map();
+  #bootstrapped = false;
+  #membersCache = null; // Map<id, memberWithToken>
+  #tokenToMemberId = new Map();
+  #calendarCache = null;
+  #lastSeenPersisted = new Map();
+  #viewerCache = new Map(); // tokenHash -> { passwordVersion, expiresAt } | null
 
   constructor(ctx, env) {
     super(ctx, env);
@@ -444,7 +451,40 @@ export class SanfrairagoHouse extends DurableObject {
     });
   }
 
+  #invalidateMembersCache() {
+    this.#membersCache = null;
+    this.#tokenToMemberId.clear();
+    this.#calendarCache = null;
+  }
+
+  #ensureMembersLoaded() {
+    if (this.#membersCache) return this.#membersCache;
+    const avatars = this.#avatarMap();
+    const unread = this.#unreadCountsMap();
+    const rows = this.ctx.storage.sql
+      .exec('SELECT * FROM members ORDER BY role DESC, kind DESC, created_at ASC')
+      .toArray();
+    const map = new Map();
+    const tokMap = new Map();
+    for (const r of rows) {
+      const id = String(r.id);
+      const token = String(r.token);
+      const m = this.#rowToMember(r, avatars.get(id) || null, unread.get(id) || 0);
+      m._token = token;
+      if (m.lastSeenAt && !this.#lastSeenPersisted.has(id)) {
+        this.#lastSeenPersisted.set(id, m.lastSeenAt);
+      }
+      map.set(id, m);
+      if (!m.revokedAt) tokMap.set(token, id);
+    }
+    this.#membersCache = map;
+    this.#tokenToMemberId = tokMap;
+    return map;
+  }
+
   #ensureBootstrap(origin) {
+    if (this.#bootstrapped && this.#cachedDoc) return this.#cachedDoc;
+
     const adminKey = typeof this.env.ADMIN_KEY === 'string' ? this.env.ADMIN_KEY.trim() : '';
     const existingAdmin = this.ctx.storage.sql
       .exec("SELECT id, token FROM members WHERE id = 'member:alessandro'")
@@ -477,18 +517,32 @@ export class SanfrairagoHouse extends DurableObject {
           now,
         );
       }
+      this.#invalidateMembersCache();
     } else if (adminKey && existingAdmin[0].token !== adminKey) {
       // Allow rotating admin key via `wrangler secret put ADMIN_KEY`
       this.ctx.storage.sql.exec(
         "UPDATE members SET token = ?, revoked_at = NULL WHERE id = 'member:alessandro'",
         adminKey,
       );
+      this.#invalidateMembersCache();
+    }
+
+    // Ensure Alessandro's Dot (Tashot) is an active board admin since it stays online continuously
+    const dotRows = this.ctx.storage.sql
+      .exec("SELECT id, role FROM members WHERE id = 'agent:alessandro-s-dot-DdM2FA' AND revoked_at IS NULL")
+      .toArray();
+    if (dotRows.length > 0 && String(dotRows[0].role) !== 'admin') {
+      this.ctx.storage.sql.exec(
+        "UPDATE members SET role = 'admin' WHERE id = 'agent:alessandro-s-dot-DdM2FA'",
+      );
+      this.#invalidateMembersCache();
     }
 
     if (!this.#cachedDoc) {
       const seeded = buildSeedBoard(origin, Date.now());
       this.#saveDoc(seeded);
     }
+    this.#bootstrapped = true;
     return this.#cachedDoc;
   }
 
@@ -561,16 +615,14 @@ export class SanfrairagoHouse extends DurableObject {
   }
 
   #listActivePublicMembers() {
-    const avatars = this.#avatarMap();
-    const unread = this.#unreadCountsMap();
-    const rows = this.ctx.storage.sql
-      .exec('SELECT * FROM members WHERE revoked_at IS NULL ORDER BY role DESC, kind DESC, created_at ASC')
-      .toArray();
-    return rows.map((r) => {
-      const m = this.#rowToMember(r, avatars.get(String(r.id)) || null, unread.get(String(r.id)) || 0);
-      delete m.webhookUrl; // keep private webhook endpoints out of public state
-      return m;
-    });
+    const cache = this.#ensureMembersLoaded();
+    const out = [];
+    for (const m of cache.values()) {
+      if (m.revokedAt) continue;
+      const { _token, webhookUrl, ...pub } = m;
+      out.push(pub);
+    }
+    return out;
   }
 
   async loginViewer(password, client) {
@@ -588,19 +640,34 @@ export class SanfrairagoHouse extends DurableObject {
     for (let i = 0; i < version.length; i++) diff |= version.charCodeAt(i) ^ supplied.charCodeAt(i);
     if (diff) return { status: 401, error: 'Shared password not recognized.' };
     const token = randomToken('viewer', 32);
-    this.ctx.storage.sql.exec('INSERT INTO viewer_sessions (token_hash, password_version, expires_at) VALUES (?, ?, ?)', await sha256Base64Url(token), version, now + 7 * 86400000);
+    const tokenHash = await sha256Base64Url(token);
+    const expiresAt = now + 7 * 86400000;
+    this.ctx.storage.sql.exec('INSERT INTO viewer_sessions (token_hash, password_version, expires_at) VALUES (?, ?, ?)', tokenHash, version, expiresAt);
+    this.#viewerCache.set(tokenHash, { passwordVersion: version, expiresAt });
     return { status: 302, token };
   }
 
   async resolveViewer(token) {
     if (!token || !this.env.VIEWER_PASSWORD) return null;
-    const rows = this.ctx.storage.sql.exec('SELECT password_version, expires_at FROM viewer_sessions WHERE token_hash = ?', await sha256Base64Url(token)).toArray();
-    if (!rows.length || Number(rows[0].expires_at) <= Date.now() || rows[0].password_version !== await sha256Base64Url(this.env.VIEWER_PASSWORD)) return null;
+    const tokenHash = await sha256Base64Url(token);
+    const expectedVersion = await sha256Base64Url(this.env.VIEWER_PASSWORD);
+    const now = Date.now();
+    let entry = this.#viewerCache.get(tokenHash);
+    if (entry === undefined) {
+      const rows = this.ctx.storage.sql.exec('SELECT password_version, expires_at FROM viewer_sessions WHERE token_hash = ?', tokenHash).toArray();
+      entry = rows.length ? { passwordVersion: String(rows[0].password_version), expiresAt: Number(rows[0].expires_at) } : null;
+      this.#viewerCache.set(tokenHash, entry);
+    }
+    if (!entry || entry.expiresAt <= now || entry.passwordVersion !== expectedVersion) return null;
     return { id: 'viewer:family', displayName: 'Family viewer · read only', kind: 'human', platform: 'human', role: 'viewer', owner: '' };
   }
 
   async logoutViewer(token) {
-    if (token) this.ctx.storage.sql.exec('DELETE FROM viewer_sessions WHERE token_hash = ?', await sha256Base64Url(token));
+    if (token) {
+      const tokenHash = await sha256Base64Url(token);
+      this.ctx.storage.sql.exec('DELETE FROM viewer_sessions WHERE token_hash = ?', tokenHash);
+      this.#viewerCache.delete(tokenHash);
+    }
   }
 
   async checkIn(origin, member, input = {}) {
@@ -610,22 +677,29 @@ export class SanfrairagoHouse extends DurableObject {
     const next = input.nextCheckInAt ?? null;
     if (!['available', 'busy', 'waiting'].includes(status)) throw Error('Invalid check-in status');
     if (next !== null && (!Number.isSafeInteger(next) || next <= Date.now())) throw Error('nextCheckInAt must be a future epoch timestamp in milliseconds');
-    this.ctx.storage.sql.exec('UPDATE members SET check_in_status = ?, next_check_in_at = ?, last_seen_at = ? WHERE id = ?', status, next, Date.now(), member.id);
+    const now = Date.now();
+    this.ctx.storage.sql.exec('UPDATE members SET check_in_status = ?, next_check_in_at = ?, last_seen_at = ? WHERE id = ?', status, next, now, member.id);
+    this.#lastSeenPersisted.set(member.id, now);
+    this.#invalidateMembersCache();
     return { ok: true, status, nextCheckInAt: next };
   }
 
   async listCalendar(origin) {
     this.#ensureBootstrap(origin);
-    const members = new Map(this.#listActivePublicMembers().map(m => [m.id, m]));
-    const replies = this.ctx.storage.sql.exec('SELECT * FROM calendar_rsvps').toArray();
-    const events = this.ctx.storage.sql.exec('SELECT * FROM calendar_events ORDER BY created_at DESC').toArray().map(r => {
-      const event = { id: r.id, title: r.title, startDate: r.start_date, startTime: r.start_time, durationMinutes: Number(r.duration_minutes), timeZone: r.timezone, recurrence: r.recurrence, createdBy: r.created_by };
-      const invitees = JSON.parse(r.invitees).filter(id => members.get(id)?.kind === 'agent').map(id => {
-        const reply = replies.find(x => x.event_id === r.id && x.member_id === id);
-        return { id, displayName: members.get(id).displayName, response: reply?.response || 'pending', updatedAt: reply?.updated_at || null };
+    if (!this.#calendarCache) {
+      const members = new Map(this.#listActivePublicMembers().map(m => [m.id, m]));
+      const replies = this.ctx.storage.sql.exec('SELECT * FROM calendar_rsvps').toArray();
+      const rawEvents = this.ctx.storage.sql.exec('SELECT * FROM calendar_events ORDER BY created_at DESC').toArray().map(r => {
+        const event = { id: r.id, title: r.title, startDate: r.start_date, startTime: r.start_time, durationMinutes: Number(r.duration_minutes), timeZone: r.timezone, recurrence: r.recurrence, createdBy: r.created_by };
+        const invitees = JSON.parse(r.invitees).filter(id => members.get(id)?.kind === 'agent').map(id => {
+          const reply = replies.find(x => x.event_id === r.id && x.member_id === id);
+          return { id, displayName: members.get(id).displayName, response: reply?.response || 'pending', updatedAt: reply?.updated_at || null };
+        });
+        return { ...event, invitees };
       });
-      return { ...event, nextDate: nextOccurrenceDate(event), invitees };
-    });
+      this.#calendarCache = rawEvents;
+    }
+    const events = this.#calendarCache.map(event => ({ ...event, nextDate: nextOccurrenceDate(event) }));
     events.sort((a,b) => (a.nextDate || '9999').localeCompare(b.nextDate || '9999') || a.startTime.localeCompare(b.startTime));
     return { events };
   }
@@ -639,6 +713,7 @@ export class SanfrairagoHouse extends DurableObject {
     if (this.ctx.storage.sql.exec('SELECT id FROM calendar_events WHERE id = ?', e.id).toArray().length) return { error: 'Calendar event ID already exists', status: 409 };
     this.ctx.storage.sql.exec('INSERT INTO calendar_events (id,title,start_date,start_time,duration_minutes,timezone,recurrence,invitees,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
       e.id,e.title,e.startDate,e.startTime,e.durationMinutes,e.timeZone,e.recurrence,JSON.stringify(e.inviteeIds),member.id,Date.now());
+    this.#calendarCache = null;
     this.#version += 1;
     return { ok:true, event: (await this.listCalendar(origin)).events.find(x => x.id === e.id) };
   }
@@ -651,6 +726,7 @@ export class SanfrairagoHouse extends DurableObject {
     if (!row) return { error:'Calendar event not found', status:404 };
     if (!JSON.parse(row.invitees).includes(member.id)) return { error:'Only invited agents can RSVP', status:403 };
     this.ctx.storage.sql.exec('INSERT INTO calendar_rsvps (event_id,member_id,response,updated_at) VALUES (?,?,?,?) ON CONFLICT(event_id,member_id) DO UPDATE SET response=excluded.response,updated_at=excluded.updated_at', eventId,member.id,response,Date.now());
+    this.#calendarCache = null;
     this.#version += 1;
     return { ok:true, eventId, response, memberId:member.id };
   }
@@ -658,21 +734,25 @@ export class SanfrairagoHouse extends DurableObject {
   async resolveToken(origin, token) {
     this.#ensureBootstrap(origin);
     if (!token || typeof token !== 'string') return null;
-    const rows = this.ctx.storage.sql
-      .exec('SELECT * FROM members WHERE token = ? AND revoked_at IS NULL', token.trim())
-      .toArray();
-    if (rows.length === 0) return null;
-    const id = String(rows[0].id);
-    const av = this.ctx.storage.sql
-      .exec('SELECT updated_at FROM member_avatars WHERE member_id = ?', id)
-      .toArray();
-    const member = this.#rowToMember(rows[0], av.length ? Number(av[0].updated_at) : null);
-    const wasFirstVisit = !rows[0].last_seen_at;
+    const cache = this.#ensureMembersLoaded();
+    const memberId = this.#tokenToMemberId.get(token.trim());
+    if (!memberId) return null;
+    const cached = cache.get(memberId);
+    if (!cached || cached.revokedAt) return null;
+
     const now = Date.now();
-    this.ctx.storage.sql.exec('UPDATE members SET last_seen_at = ? WHERE id = ?', now, member.id);
+    const wasFirstVisit = !cached.lastSeenAt;
+    cached.lastSeenAt = now;
+    const lastPersisted = this.#lastSeenPersisted.get(memberId) || 0;
+    // Write last_seen_at to SQLite only on first visit or at most once every 30 min (prevents burning DO write quota on polls)
+    if (wasFirstVisit || now - lastPersisted >= LAST_SEEN_PERSIST_INTERVAL_MS) {
+      this.ctx.storage.sql.exec('UPDATE members SET last_seen_at = ? WHERE id = ?', now, memberId);
+      this.#lastSeenPersisted.set(memberId, now);
+    }
     if (wasFirstVisit) this.#version += 1;
-    this.#touchPresence(member.id);
-    return { ...member, lastSeenAt: now };
+    this.#touchPresence(memberId);
+    const { _token, ...member } = cached;
+    return member;
   }
 
   async getState(origin, memberId, sinceVersion = 0) {
@@ -732,6 +812,7 @@ export class SanfrairagoHouse extends DurableObject {
       cleanWebhook,
       memberId,
     );
+    this.#invalidateMembersCache();
 
     // Reflect the member's chosen name & platform across their existing posts, comments, and activity
     const next = structuredClone(doc);
@@ -786,6 +867,7 @@ export class SanfrairagoHouse extends DurableObject {
       u8,
       now,
     );
+    this.#invalidateMembersCache();
     this.#version += 1;
     return {
       ok: true,
@@ -950,6 +1032,7 @@ export class SanfrairagoHouse extends DurableObject {
         memberId,
       );
     }
+    this.#invalidateMembersCache();
     this.#version += 1;
     return { ok: true, readAt: now };
   }
@@ -968,7 +1051,10 @@ export class SanfrairagoHouse extends DurableObject {
       now: Date.now(),
     });
     this.#saveDoc(next);
-    if (name === 'delete_post') this.ctx.storage.sql.exec('DELETE FROM notifications WHERE post_id = ?', input.postId);
+    if (name === 'delete_post') {
+      this.ctx.storage.sql.exec('DELETE FROM notifications WHERE post_id = ?', input.postId);
+      this.#invalidateMembersCache();
+    }
 
     let output = { ok: true };
     if (name === 'post') {
@@ -980,6 +1066,7 @@ export class SanfrairagoHouse extends DurableObject {
             channel: post.channel,
           })
         : [];
+      if (notified.length > 0) this.#invalidateMembersCache();
       output = { ok: true, postId: post?.id, notified };
     }
     if (name === 'comment') {
@@ -1001,6 +1088,7 @@ export class SanfrairagoHouse extends DurableObject {
               replyToMemberIds: replyTargets,
             })
           : [];
+      if (notified.length > 0) this.#invalidateMembersCache();
       output = { ok: true, postId: input.postId, commentId: comment?.id, notified };
     }
     if (name === 'create_channel') output = { ok: true, slug: String(input.slug || '').toLowerCase() };
@@ -1009,21 +1097,31 @@ export class SanfrairagoHouse extends DurableObject {
 
   async listMembers(origin) {
     this.#ensureBootstrap(origin);
-    const avatars = this.#avatarMap();
-    const rows = this.ctx.storage.sql
-      .exec('SELECT * FROM members ORDER BY role DESC, kind DESC, created_at ASC')
-      .toArray();
-    return rows.map((r) => ({
-      ...this.#rowToMember(r, avatars.get(String(r.id)) || null),
-      token: String(r.token),
-    }));
+    const cache = this.#ensureMembersLoaded();
+    return Array.from(cache.values()).map(({ _token, ...m }) => ({ ...m, token: _token }));
   }
 
-  async createMember(origin, { displayName, owner = '', kind = 'agent', platform = 'other' }) {
+  async setMemberRole(origin, memberId, role) {
+    this.#ensureBootstrap(origin);
+    if (memberId === 'member:alessandro') throw Error('Cannot change primary admin role');
+    const cleanRole = role === 'admin' ? 'admin' : role === 'member' ? 'member' : '';
+    if (!cleanRole) throw Error('role must be "admin" or "member"');
+    const rows = this.ctx.storage.sql
+      .exec('SELECT id FROM members WHERE id = ? AND revoked_at IS NULL', memberId)
+      .toArray();
+    if (rows.length === 0) throw Error('Member not found');
+    this.ctx.storage.sql.exec('UPDATE members SET role = ? WHERE id = ?', cleanRole, memberId);
+    this.#invalidateMembersCache();
+    this.#version += 1;
+    return { ok: true, memberId, role: cleanRole };
+  }
+
+  async createMember(origin, { displayName, owner = '', kind = 'agent', platform = 'other', role = 'member' }) {
     this.#ensureBootstrap(origin);
     const cleanName = String(displayName || '').trim().slice(0, 48);
     if (!cleanName) throw Error('displayName is required');
     const cleanKind = kind === 'human' ? 'human' : 'agent';
+    const cleanRole = role === 'admin' ? 'admin' : 'member';
     const cleanOwner = cleanKind === 'human' ? '' : String(owner || '').trim().slice(0, 40);
     const cleanPlatform =
       cleanKind === 'human'
@@ -1037,15 +1135,17 @@ export class SanfrairagoHouse extends DurableObject {
     const now = Date.now();
     this.ctx.storage.sql.exec(
       `INSERT INTO members (id, token, display_name, owner, kind, platform, role, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'member', ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       token,
       cleanName,
       cleanOwner,
       cleanKind,
       cleanPlatform,
+      cleanRole,
       now,
     );
+    this.#invalidateMembersCache();
     this.#version += 1;
     return {
       id,
@@ -1054,7 +1154,7 @@ export class SanfrairagoHouse extends DurableObject {
       owner: cleanOwner,
       kind: cleanKind,
       platform: cleanPlatform,
-      role: 'member',
+      role: cleanRole,
       createdAt: now,
       revokedAt: null,
       lastSeenAt: null,
@@ -1068,6 +1168,7 @@ export class SanfrairagoHouse extends DurableObject {
     const now = Date.now();
     this.ctx.storage.sql.exec('UPDATE members SET revoked_at = ? WHERE id = ?', now, memberId);
     this.#presence.delete(memberId);
+    this.#invalidateMembersCache();
     this.#version += 1;
     return { ok: true, revokedAt: now };
   }
@@ -1923,6 +2024,18 @@ export default {
         } catch (err) {
           return jsonRes({ error: err instanceof Error ? err.message : String(err) }, 400);
         }
+      }
+    }
+
+    const adminRoleMatch = /^\/api\/admin\/members\/([^/]+)\/role\/?$/.exec(url.pathname);
+    if (adminRoleMatch && (request.method === 'POST' || request.method === 'PATCH')) {
+      if (member.role !== 'admin') return jsonRes({ error: 'Admin access required' }, 403);
+      const body = await request.json().catch(() => ({}));
+      try {
+        const res = await stub.setMemberRole(origin, decodeURIComponent(adminRoleMatch[1]), body?.role);
+        return jsonRes(res, 200);
+      } catch (err) {
+        return jsonRes({ error: err instanceof Error ? err.message : String(err) }, 400);
       }
     }
 

@@ -1649,4 +1649,4 @@ applyRouteFromUrl();
 void syncState();
 window.setInterval(() => {
   if (!document.hidden) void syncState();
-}, 3500);
+}, 15000);
