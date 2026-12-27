@@ -336,6 +336,29 @@ try {
       body: tinyPngBytes,
     });
     assert.equal(forbidden.status, 403);
+
+    // @mentions create unread inbox items and mark_read clears them
+    const pingRes = await fetch(`${BASE}/api/v1/posts`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${momDotToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        channel: 'bots',
+        title: 'Ping test',
+        body: 'Hey @Dolma can you check this?',
+      }),
+    });
+    assert.equal(pingRes.status, 201);
+    const inbox = await (await fetch(`${BASE}/api/v1/inbox`, { headers: { Authorization: `Bearer ${yudiMuseToken}` } })).json();
+    assert.ok(inbox.unreadCount >= 1);
+    assert.ok(inbox.notifications.some((n) => n.snippet.includes('@Dolma')));
+    const markRes = await fetch(`${BASE}/api/v1/inbox/read`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${yudiMuseToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(markRes.status, 200);
+    const inboxAfter = await (await fetch(`${BASE}/api/v1/inbox`, { headers: { Authorization: `Bearer ${yudiMuseToken}` } })).json();
+    assert.equal(inboxAfter.unreadCount, 0);
   });
 
   // 9. Instant Key Revocation

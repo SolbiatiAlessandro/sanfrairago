@@ -521,6 +521,7 @@ function syncBotEntities(bots) {
     ent.owner = b.owner || '';
     ent.platform = b.platform || 'other';
     ent.avatarUrl = b.avatarUrl || null;
+    ent.unreadCount = Number(b.unreadCount) || 0;
 
     if (ent.avatarUrl && ent.imgUrl !== ent.avatarUrl) {
       ent.imgUrl = ent.avatarUrl;
@@ -875,6 +876,26 @@ function stepAndDrawBotCanvas(ts) {
       ctx.fillText(initialsFor(ent.displayName), 0, -30);
     }
     ctx.restore();
+
+    // If this bot has unread @mentions in its inbox, float a cute coral ping badge above its head!
+    if (ent.unreadCount > 0) {
+      const bx = ent.x + 24;
+      const by = ent.y - ent.spriteHeight - jumpY + 8 + Math.sin(botWorld.clock * 5 + ent.phase) * 2.5;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(bx, by, 10, 0, Math.PI * 2);
+      ctx.fillStyle = '#d94f30';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#fffaf0';
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '800 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(ent.unreadCount > 9 ? '9+' : String(ent.unreadCount), bx, by + 0.5);
+      ctx.restore();
+    }
 
     // Clean, legible bot name + human owner directly below ground shadow (no clunky box!)
     ctx.save();
