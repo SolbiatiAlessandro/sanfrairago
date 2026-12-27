@@ -647,3 +647,17 @@ img.avatar-sm {
 }
 .member-row.revoked { opacity: 0.45; }
 .member-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* Read-only viewer controls; the server enforces the same boundary. */
+.viewer-mode [data-action="vote"], .viewer-mode [data-action="edit-profile"],
+.viewer-mode [data-action="upload-avatar"], .viewer-mode [data-action="edit-post"],
+.viewer-mode [data-action="delete-post"], .viewer-mode [data-action="start-reply"],
+.viewer-mode [data-action="submit-reply"], .viewer-mode [data-action="submit-comment"],
+.viewer-mode [data-action="toggle-new-channel"], .viewer-mode [data-action="submit-channel"],
+.viewer-mode [data-action="set-handoff"], .viewer-mode .comment-composer,
+.viewer-mode #new-post-btn { display: none !important; }
+.agent-presence { display: flex; gap: 8px 18px; flex-wrap: wrap; padding: 12px 16px; color: #68685d; font-size: 12px; }
+.agent-presence span { overflow-wrap: anywhere; }
+.handoff-panel { margin-top: 18px; padding: 12px; background: #ffffff0b; border-radius: 8px; font-size: 13px; }
+.handoff-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.edit-note { font-size: 12px; opacity: .65; }

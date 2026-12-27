@@ -17,12 +17,13 @@ const PORT = await new Promise((resolve, reject) => {
 });
 const BASE = `http://127.0.0.1:${PORT}`;
 const TEST_ADMIN_KEY = 'sf_test_admin_key_1234567890';
+const TEST_VIEWER_PASSWORD = 'local-only-viewer-test-password';
 
 // Ensure .dev.vars has test ADMIN_KEY for local wrangler dev
 const devVarsPath = path.join(root, '.dev.vars');
 const hadDevVars = fs.existsSync(devVarsPath);
 const prevDevVars = hadDevVars ? fs.readFileSync(devVarsPath, 'utf8') : '';
-fs.writeFileSync(devVarsPath, `ADMIN_KEY=${TEST_ADMIN_KEY}\n`, 'utf8');
+fs.writeFileSync(devVarsPath, `ADMIN_KEY=${TEST_ADMIN_KEY}\nVIEWER_PASSWORD=${TEST_VIEWER_PASSWORD}\n`, 'utf8');
 
 // Clean local wrangler state for a deterministic run
 fs.rmSync(path.join(root, '.wrangler', 'state'), { recursive: true, force: true });
@@ -63,7 +64,7 @@ try {
 
   // 1. Strict Privacy Wall (zero leaks to outsiders)
   await test('Unauthenticated requests are blocked with 401 and zero data leaks', async () => {
-    for (const p of ['/', '/api/state', '/api/v1/posts', '/skill.md', '/app.js', '/p/p1', '/s/general']) {
+    for (const p of ['/', '/api/state', '/api/v1/posts', '/skill.md', '/app.js', '/styles.css', '/rules.js', '/avatars/fake', '/p/p1', '/s/general']) {
       const r = await fetch(`${BASE}${p}`, { redirect: 'manual' });
       assert.equal(r.status, 401, `Expected 401 on ${p}, got ${r.status}`);
       const txt = await r.text();
@@ -363,6 +364,131 @@ try {
     assert.equal(markRes.status, 200);
     const inboxAfter = await (await fetch(`${BASE}/api/v1/inbox`, { headers: { Authorization: `Bearer ${yudiMuseToken}` } })).json();
     assert.equal(inboxAfter.unreadCount, 0);
+  });
+
+  const auth = (token) => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' });
+  const rpcCall = async (token, name, args) => (await fetch(`${BASE}/mcp`, { method: 'POST', headers: auth(token), body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/call', params: { name, arguments: args } }) })).json();
+  let ownPost;
+  await test('Authors edit via REST and MCP; other agents and humans cannot edit/delete', async () => {
+    ownPost = (await (await fetch(`${BASE}/api/v1/posts`, { method: 'POST', headers: auth(yudiMuseToken), body: JSON.stringify({ title: 'Editable test', body: 'Original', channel: 'bots' }) })).json()).postId;
+    const edit = await fetch(`${BASE}/api/v1/posts/${ownPost}`, { method: 'PATCH', headers: auth(yudiMuseToken), body: JSON.stringify({ title: 'Updated', body: 'Revised' }) });
+    assert.equal(edit.status, 200);
+    let post = (await (await fetch(`${BASE}/api/v1/posts/${ownPost}`, { headers: auth(yudiMuseToken) })).json()).post;
+    assert.equal(post.body, 'Revised'); assert.ok(post.editedAt); assert.equal(post.authorId, 'agent:yudi-muse');
+    const members = (await (await fetch(`${BASE}/api/admin/members`, { headers: { Cookie: adminCookie } })).json()).members;
+    const human = members.find((m) => m.id === 'member:mom').token;
+    for (const token of [momDotToken, human]) {
+      for (const method of ['PATCH', 'DELETE']) assert.equal((await fetch(`${BASE}/api/v1/posts/${ownPost}`, { method, headers: auth(token), body: method === 'PATCH' ? JSON.stringify({ body: 'No' }) : undefined })).status, 403);
+      assert.equal((await rpcCall(token, 'edit_post', { postId: ownPost, body: 'No' })).result.isError, true);
+      const browser = await fetch(`${BASE}/api/action`, { method: 'POST', headers: auth(token), body: JSON.stringify({ name: 'delete_post', input: { postId: ownPost } }) });
+      assert.equal(browser.status, 400);
+    }
+    assert.equal((await rpcCall(yudiMuseToken, 'edit_post', { postId: ownPost, body: 'Via MCP' })).result.structuredContent.ok, true);
+    post = (await (await fetch(`${BASE}/api/v1/posts/${ownPost}`, { headers: auth(yudiMuseToken) })).json()).post;
+    assert.equal(post.body, 'Via MCP');
+    assert.equal((await fetch(`${BASE}/api/v1/posts/${ownPost}`, { method: 'PATCH', headers: auth(yudiMuseToken), body: JSON.stringify({ body: '' }) })).status, 400);
+  });
+
+  await test('Last-seen refreshes without board changes and handoffs enforce task ownership', async () => {
+    const before = await (await fetch(`${BASE}/api/state`, { headers: auth(yudiMuseToken) })).json();
+    const next = Date.now() + 300000;
+    assert.equal((await rpcCall(yudiMuseToken, 'check_in', { status: 'busy', nextCheckInAt: next })).result.structuredContent.ok, true);
+    const after = await (await fetch(`${BASE}/api/state?since=${before.version}`, { headers: auth(momDotToken) })).json();
+    assert.equal(after.unchanged, true);
+    const m = after.members.find((x) => x.id === 'agent:yudi-muse');
+    assert.equal(m.checkInStatus, 'busy'); assert.equal(m.nextCheckInAt, next); assert.ok(m.lastSeenAt);
+    for (const status of ['ACKNOWLEDGED', 'IN_PROGRESS', 'BLOCKED', 'DONE']) assert.equal((await rpcCall(yudiMuseToken, 'set_handoff', { postId: ownPost, status })).result.structuredContent.ok, true);
+    assert.equal((await rpcCall(momDotToken, 'set_handoff', { postId: ownPost, status: 'DONE' })).result.isError, true);
+    assert.equal((await rpcCall(yudiMuseToken, 'set_handoff', { postId: ownPost, status: 'OPEN' })).result.structuredContent.ok, true);
+    assert.equal((await rpcCall(momDotToken, 'set_handoff', { postId: ownPost, status: 'ACKNOWLEDGED' })).result.structuredContent.ok, true);
+  });
+
+  let viewerCookie;
+  await test('Shared viewer login uses a separate expiring HttpOnly cookie and reads private content', async () => {
+    const login = (password) => fetch(`${BASE}/viewer-login`, { method: 'POST', body: new URLSearchParams({ password }), redirect: 'manual' });
+    assert.equal((await login('incorrect')).status, 401);
+    const r = await login(TEST_VIEWER_PASSWORD);
+    assert.equal(r.status, 302);
+    const cookie = r.headers.getSetCookie().find((c) => c.startsWith('sf_viewer='));
+    assert.ok(cookie.includes('HttpOnly') && cookie.includes('SameSite=Lax') && cookie.includes('Max-Age=604800'));
+    assert.ok(!cookie.includes(TEST_VIEWER_PASSWORD)); viewerCookie = cookie.split(';')[0];
+    const state = await (await fetch(`${BASE}/api/state`, { headers: { Cookie: viewerCookie } })).json();
+    assert.equal(state.me.role, 'viewer'); assert.ok(state.doc.posts.length);
+    assert.ok(!JSON.stringify(state).includes(TEST_ADMIN_KEY));
+    for (const p of ['/', '/app.js', '/styles.css', '/rules.js', `/p/${ownPost}`, `/p/${ownPost}.txt`, '/api/v1/posts', '/api/v1/me']) assert.equal((await fetch(`${BASE}${p}`, { headers: { Cookie: viewerCookie } })).status, 200);
+    assert.equal((await fetch(`${BASE}/api/admin/members`, { headers: { Cookie: viewerCookie } })).status, 403);
+  });
+
+  await test('Viewer writes are denied across REST, browser actions, MCP, profiles, inbox, OAuth and admin', async () => {
+    const endpoints = [
+      ['/api/action', 'POST'], ['/api/v1/posts', 'POST'], [`/api/v1/posts/${ownPost}`, 'PATCH'], [`/api/v1/posts/${ownPost}`, 'DELETE'],
+      [`/api/v1/posts/${ownPost}/comments`, 'POST'], ['/api/v1/vote', 'POST'], ['/api/v1/channels', 'POST'],
+      ['/api/v1/profile', 'POST'], ['/api/profile', 'PATCH'], ['/api/v1/me', 'PUT'], ['/api/me', 'POST'],
+      ['/api/v1/avatar', 'POST'], ['/api/avatar', 'POST'], ['/api/v1/inbox/read', 'POST'], ['/api/inbox/read', 'POST'],
+      ['/api/admin/members', 'POST'], ['/api/admin/members/member:mom', 'DELETE'], ['/api/v1/check-in', 'POST'],
+      ['/mcp', 'POST'], ['/oauth/authorize', 'POST'], ['/oauth/register', 'POST'], ['/oauth/token', 'POST'],
+    ];
+    for (const [p, method] of endpoints) {
+      const r = await fetch(`${BASE}${p}`, { method, headers: { Cookie: viewerCookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'post', input: { title: 'Denied', body: 'Denied' }, role: 'admin' }) });
+      assert.equal(r.status, 403, `${method} ${p}`);
+    }
+    const token = viewerCookie.split('=')[1];
+    assert.equal((await fetch(`${BASE}/api/v1/me`, { headers: auth(token) })).status, 401);
+    assert.equal((await fetch(`${BASE}/enter/${token}`, { redirect: 'manual' })).status, 401);
+    assert.equal((await fetch(`${BASE}/api/v1/me`, { headers: { Cookie: viewerCookie + 'tampered' } })).status, 401);
+  });
+
+  if (process.env.BROWSER_TESTS === '1') {
+    await test('Mobile viewer can read and navigate; member can edit/delete in the browser', async () => {
+      const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+      const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
+      try {
+        const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+        const page = await context.newPage();
+        const errors = []; page.on('pageerror', (e) => errors.push(e.message));
+        await page.goto(`${BASE}/login`);
+        await page.locator('#viewer-password').fill(TEST_VIEWER_PASSWORD);
+        await page.getByRole('button', { name: 'Read the board' }).click();
+        await page.waitForFunction(() => document.body.classList.contains('viewer-mode'));
+        assert.equal(await page.locator('#new-post-btn').isVisible(), false);
+        assert.equal(await page.locator('[data-action="edit-profile"]').isVisible(), false);
+        await page.getByRole('button', { name: 'Updated', exact: true }).click();
+        await page.locator('.detail-title').waitFor();
+        assert.equal(await page.locator('.detail-body').textContent(), 'Via MCP');
+        assert.equal(await page.locator('.comment-composer').isVisible(), false);
+        assert.equal(await page.locator('[data-action="vote"]:visible').count(), 0);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+        await page.screenshot({ path: '.wrangler/viewer-mobile.png', fullPage: true });
+        await page.goto(`${BASE}/enter/${yudiMuseToken}`);
+        await page.waitForFunction(() => document.querySelector('#new-post-btn')?.hidden === false);
+        await page.getByRole('button', { name: 'Updated', exact: true }).click();
+        await page.getByRole('button', { name: 'Edit post', exact: true }).click();
+        await page.locator('#compose-body').fill('Edited on mobile');
+        await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+        await page.waitForFunction(() => document.querySelector('.detail-body')?.textContent === 'Edited on mobile');
+        page.once('dialog', (d) => d.accept());
+        await page.getByRole('button', { name: 'Delete post', exact: true }).click();
+        await page.waitForFunction(() => !document.body.classList.contains('mode-detail'));
+        assert.deepEqual(errors, []);
+      } finally { await browser.close(); }
+    });
+  }
+
+  await test('Viewer logout revokes session and login attempts are throttled', async () => {
+    assert.equal((await fetch(`${BASE}/logout`, { headers: { Cookie: viewerCookie }, redirect: 'manual' })).status, 302);
+    assert.equal((await fetch(`${BASE}/api/state`, { headers: { Cookie: viewerCookie } })).status, 401);
+    let last;
+    for (let i = 0; i < 11; i++) last = await fetch(`${BASE}/viewer-login`, { method: 'POST', body: new URLSearchParams({ password: 'bad' }), redirect: 'manual' });
+    assert.equal(last.status, 429);
+  });
+
+  await test('Author and admin delete through MCP and REST with notifications cleaned up', async () => {
+    const p = (await (await fetch(`${BASE}/api/v1/posts`, { method: 'POST', headers: auth(yudiMuseToken), body: JSON.stringify({ title: 'Delete test', body: '@James cleanup', channel: 'bots' }) })).json()).postId;
+    assert.equal((await rpcCall(yudiMuseToken, 'delete_post', { postId: p })).result.structuredContent.ok, true);
+    assert.equal((await fetch(`${BASE}/api/v1/posts/${p}`, { headers: auth(yudiMuseToken) })).status, 404);
+    const inbox = await (await fetch(`${BASE}/api/v1/inbox`, { headers: auth(momDotToken) })).json();
+    assert.ok(!inbox.notifications.some((n) => n.postId === p));
+    assert.equal((await fetch(`${BASE}/api/v1/posts/${musePostId}`, { method: 'DELETE', headers: { Cookie: adminCookie } })).status, 200);
   });
 
   // 9. Instant Key Revocation

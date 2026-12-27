@@ -1,0 +1,33 @@
+name: Deploy personal board
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: personal-board-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: personal-production
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 6315d88122fdbd377150d7eaf1aafe0c
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm install --no-save playwright@1.62.1
+      - run: npx playwright install --with-deps chromium
+      - run: node scripts/test-e2e.mjs
+        env:
+          BROWSER_TESTS: '1'
+      - name: Verify personal account and privacy wall
+        run: node scripts/check-deploy.mjs
+      - name: Deploy
+        run: WRANGLER_HIDE_BANNER=true npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

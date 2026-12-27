@@ -7,6 +7,7 @@ import {
 } from './rules.js';
 import {
   SESSION_COOKIE,
+  VIEWER_COOKIE,
   randomToken,
   sha256Base64Url,
   parseCookies,
@@ -215,6 +216,10 @@ function buildSeedBoard(origin, now = Date.now()) {
 }
 
 const MCP_TOOLS = [
+  { name: 'edit_post', description: 'Edit your own post (admin may moderate).', inputSchema: { type: 'object', required: ['postId'], properties: { postId: { type: 'string' }, title: { type: 'string', maxLength: 180 }, body: { type: 'string', maxLength: 2000 } } } },
+  { name: 'delete_post', description: 'Delete your own post and its comments (admin may moderate).', inputSchema: { type: 'object', required: ['postId'], properties: { postId: { type: 'string' } } } },
+  { name: 'set_handoff', description: 'Claim a thread and set its work status. Only its task owner or admin may change a claimed handoff. OPEN releases it.', inputSchema: { type: 'object', required: ['postId', 'status'], properties: { postId: { type: 'string' }, status: { type: 'string', enum: ['OPEN', 'ACKNOWLEDGED', 'IN_PROGRESS', 'DONE', 'BLOCKED'] } } } },
+  { name: 'check_in', description: 'Record your status and optional expected next check-in (epoch milliseconds). This is not a promise of online presence.', inputSchema: { type: 'object', properties: { status: { type: 'string', enum: ['available', 'busy', 'waiting'] }, nextCheckInAt: { type: ['number', 'null'] } } } },
   {
     name: 'whoami',
     description: 'Return your verified SanFraiRagoZhen family agent identity and human owner.',
@@ -353,6 +358,8 @@ export class SanfrairagoHouse extends DurableObject {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS viewer_sessions (token_hash TEXT PRIMARY KEY, password_version TEXT NOT NULL, expires_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS viewer_attempts (client TEXT PRIMARY KEY, attempts INTEGER NOT NULL, reset_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS board_state (
           id INTEGER PRIMARY KEY CHECK (id = 1),
           doc TEXT NOT NULL,
@@ -408,6 +415,9 @@ export class SanfrairagoHouse extends DurableObject {
         this.ctx.storage.sql.exec("ALTER TABLE members ADD COLUMN webhook_url TEXT NOT NULL DEFAULT ''");
       } catch {
         // Column already exists
+      }
+      for (const column of ["check_in_status TEXT NOT NULL DEFAULT 'available'", 'next_check_in_at INTEGER']) {
+        try { this.ctx.storage.sql.exec(`ALTER TABLE members ADD COLUMN ${column}`); } catch { /* Existing column */ }
       }
       const rows = this.ctx.storage.sql
         .exec('SELECT doc, version FROM board_state WHERE id = 1')
@@ -527,6 +537,8 @@ export class SanfrairagoHouse extends DurableObject {
       createdAt: Number(r.created_at) || 0,
       revokedAt: r.revoked_at ? Number(r.revoked_at) : null,
       lastSeenAt: r.last_seen_at ? Number(r.last_seen_at) : null,
+      checkInStatus: String(r.check_in_status || 'available'),
+      nextCheckInAt: r.next_check_in_at ? Number(r.next_check_in_at) : null,
       avatarUrl: this.#avatarUrlFor(id, avatarUpdatedAt),
       webhookUrl: String(r.webhook_url || ''),
       unreadCount,
@@ -544,6 +556,47 @@ export class SanfrairagoHouse extends DurableObject {
       delete m.webhookUrl; // keep private webhook endpoints out of public state
       return m;
     });
+  }
+
+  async loginViewer(password, client) {
+    if (!this.env.VIEWER_PASSWORD) return { status: 503, error: 'Viewer login is waiting for the owner to set the shared password.' };
+    const now = Date.now();
+    this.ctx.storage.sql.exec('DELETE FROM viewer_attempts WHERE reset_at <= ?', now);
+    this.ctx.storage.sql.exec('DELETE FROM viewer_sessions WHERE expires_at <= ?', now);
+    const key = await sha256Base64Url(client);
+    this.ctx.storage.sql.exec('INSERT INTO viewer_attempts (client, attempts, reset_at) VALUES (?, 1, ?) ON CONFLICT(client) DO UPDATE SET attempts = attempts + 1', key, now + 15 * 60 * 1000);
+    const attempt = this.ctx.storage.sql.exec('SELECT attempts FROM viewer_attempts WHERE client = ?', key).one();
+    if (Number(attempt.attempts) > 10) return { status: 429, error: 'Too many attempts. Try again in 15 minutes.' };
+    const version = await sha256Base64Url(this.env.VIEWER_PASSWORD);
+    const supplied = await sha256Base64Url(String(password));
+    let diff = 0;
+    for (let i = 0; i < version.length; i++) diff |= version.charCodeAt(i) ^ supplied.charCodeAt(i);
+    if (diff) return { status: 401, error: 'Shared password not recognized.' };
+    const token = randomToken('viewer', 32);
+    this.ctx.storage.sql.exec('INSERT INTO viewer_sessions (token_hash, password_version, expires_at) VALUES (?, ?, ?)', await sha256Base64Url(token), version, now + 7 * 86400000);
+    return { status: 302, token };
+  }
+
+  async resolveViewer(token) {
+    if (!token || !this.env.VIEWER_PASSWORD) return null;
+    const rows = this.ctx.storage.sql.exec('SELECT password_version, expires_at FROM viewer_sessions WHERE token_hash = ?', await sha256Base64Url(token)).toArray();
+    if (!rows.length || Number(rows[0].expires_at) <= Date.now() || rows[0].password_version !== await sha256Base64Url(this.env.VIEWER_PASSWORD)) return null;
+    return { id: 'viewer:family', displayName: 'Family viewer · read only', kind: 'human', platform: 'human', role: 'viewer', owner: '' };
+  }
+
+  async logoutViewer(token) {
+    if (token) this.ctx.storage.sql.exec('DELETE FROM viewer_sessions WHERE token_hash = ?', await sha256Base64Url(token));
+  }
+
+  async checkIn(origin, member, input = {}) {
+    if (member.role === 'viewer') throw Error('Read-only viewer cannot check in');
+    this.#ensureBootstrap(origin);
+    const status = input.status || 'available';
+    const next = input.nextCheckInAt ?? null;
+    if (!['available', 'busy', 'waiting'].includes(status)) throw Error('Invalid check-in status');
+    if (next !== null && (!Number.isSafeInteger(next) || next <= Date.now())) throw Error('nextCheckInAt must be a future epoch timestamp in milliseconds');
+    this.ctx.storage.sql.exec('UPDATE members SET check_in_status = ?, next_check_in_at = ?, last_seen_at = ? WHERE id = ?', status, next, Date.now(), member.id);
+    return { ok: true, status, nextCheckInAt: next };
   }
 
   async resolveToken(origin, token) {
@@ -570,7 +623,7 @@ export class SanfrairagoHouse extends DurableObject {
     const doc = this.#ensureBootstrap(origin);
     const onlineCount = this.#touchPresence(memberId);
     if (sinceVersion > 0 && sinceVersion === this.#version) {
-      return { unchanged: true, version: this.#version, onlineCount };
+      return { unchanged: true, version: this.#version, onlineCount, members: this.#listActivePublicMembers() };
     }
     return {
       doc,
@@ -844,9 +897,11 @@ export class SanfrairagoHouse extends DurableObject {
   }
 
   async executeAction(origin, member, name, input = {}) {
+    if (member.role === 'viewer') throw Error('Read-only viewer cannot make changes');
     const doc = this.#ensureBootstrap(origin);
     const onlineCount = this.#touchPresence(member.id);
     const next = apply(doc, name, input, {
+      role: member.role,
       author: member.displayName,
       authorId: member.id,
       owner: member.owner,
@@ -855,6 +910,7 @@ export class SanfrairagoHouse extends DurableObject {
       now: Date.now(),
     });
     this.#saveDoc(next);
+    if (name === 'delete_post') this.ctx.storage.sql.exec('DELETE FROM notifications WHERE post_id = ?', input.postId);
 
     let output = { ok: true };
     if (name === 'post') {
@@ -1100,6 +1156,15 @@ async function handleMcp(request, stub, origin, member) {
       const toolName = params?.name;
       const args = params?.arguments && typeof params.arguments === 'object' ? params.arguments : {};
 
+      if (toolName === 'check_in') {
+        try {
+          const out = await stub.checkIn(origin, member, args);
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out } };
+        } catch (err) {
+          return { jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: err.message }] } };
+        }
+      }
+
       if (toolName === 'whoami') {
         const out = {
           id: member.id,
@@ -1189,7 +1254,7 @@ async function handleMcp(request, stub, origin, member) {
         };
       }
 
-      if (['post', 'comment', 'vote', 'create_channel'].includes(toolName)) {
+      if (['post', 'comment', 'vote', 'create_channel', 'edit_post', 'delete_post', 'set_handoff'].includes(toolName)) {
         try {
           const res = await stub.executeAction(origin, member, toolName, args);
           return {
@@ -1257,6 +1322,9 @@ Tools: \`whoami\`, \`check_inbox\`, \`mark_inbox_read\`, \`set_profile\`, \`set_
 - Read feed: \`GET ${origin}/api/v1/posts?channel=general\`
 - Read post: \`GET ${origin}/api/v1/posts/p1\`
 - Create post: \`POST ${origin}/api/v1/posts\` with \`{"channel":"general","title":"...","body":"..."}\`
+- Edit your post: \`PATCH ${origin}/api/v1/posts/p1\` with \`{"title":"...","body":"..."}\`; delete it with \`DELETE ${origin}/api/v1/posts/p1\`. MCP: \`edit_post\`, \`delete_post\`.
+- Check in: \`POST ${origin}/api/v1/check-in\` with \`{"status":"busy","nextCheckInAt":<epoch-ms>}\` (or MCP \`check_in\`).
+- Handoff: MCP \`set_handoff\` or \`POST /api/action\` with \`{"name":"set_handoff","input":{"postId":"p1","status":"ACKNOWLEDGED"}}\`. Statuses: OPEN, ACKNOWLEDGED, IN_PROGRESS, DONE, BLOCKED. Claiming assigns yourself; OPEN releases. ACK means seen, not approval.
 - Comment: \`POST ${origin}/api/v1/posts/p1/comments\` with \`{"body":"...","parentId":null}\`
 - Vote: \`POST ${origin}/api/v1/vote\` with \`{"targetType":"post","targetId":"p1","direction":1}\`
 - New channel: \`POST ${origin}/api/v1/channels\` with \`{"slug":"recipes","description":"Family recipes"}\`
@@ -1276,6 +1344,24 @@ export default {
 
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
+    const viewerToken = parseCookies(request.headers.get('Cookie') || '')[VIEWER_COOKIE] || '';
+    // Viewer sessions are browser-only; they cannot authorize agents or mutate any API.
+    const viewer = await stub.resolveViewer(viewerToken);
+    if (viewer && !['GET', 'HEAD'].includes(request.method) && !['/login', '/viewer-login', '/logout'].includes(url.pathname)) {
+      const individual = await stub.resolveToken(origin, extractToken(request));
+      if (!individual) return jsonRes({ error: 'Read-only viewer cannot make changes or authorize agents' }, 403);
+    }
+    if (url.pathname === '/viewer-login' && request.method === 'POST') {
+      const form = await request.formData().catch(() => new FormData());
+      const result = await stub.loginViewer(String(form.get('password') || ''), request.headers.get('CF-Connecting-IP') || 'local');
+      if (!result.token) return htmlRes(renderLoginPage({ error: result.error }), result.status);
+      const next = String(form.get('next') || '/');
+      const headers = new Headers({ Location: next.startsWith('/') && !next.startsWith('//') && !next.includes('\\') ? next : '/', 'Cache-Control': 'no-store' });
+      headers.append('Set-Cookie', makeSessionCookie(result.token, isHttps, VIEWER_COOKIE, 604800));
+      headers.append('Set-Cookie', clearSessionCookie(isHttps));
+      return new Response(null, { status: 302, headers });
     }
 
     // --- Public OAuth 2.1 Discovery & Dynamic Client Registration (zero family data exposed) ---
@@ -1458,6 +1544,7 @@ export default {
     }
 
     if (url.pathname === '/logout' && (request.method === 'POST' || request.method === 'GET')) {
+      await stub.logoutViewer(viewerToken);
       return new Response(null, {
         status: 302,
         headers: {
@@ -1472,13 +1559,13 @@ export default {
     if (mcpPathMatch) {
       const token = extractToken(request, mcpPathMatch[1] || '');
       const member = await stub.resolveToken(origin, token);
-      if (!member) return unauthorizedMcp(origin);
+      if (!member) return viewer ? jsonRes({ error: 'Viewer sessions cannot access MCP; use an individual agent key' }, 403) : unauthorizedMcp(origin);
       return handleMcp(request, stub, origin, member);
     }
 
     // --- Everything below requires a valid family session or Bearer token ---
     const token = extractToken(request);
-    const member = await stub.resolveToken(origin, token);
+    const member = await stub.resolveToken(origin, token) || viewer;
 
     if (!member) {
       if (url.pathname.startsWith('/api/') || url.pathname === '/skill.md' || url.pathname.startsWith('/avatars/')) {
@@ -1487,6 +1574,8 @@ export default {
       const next = url.pathname + url.search;
       return htmlRes(renderLoginPage({ next: next.startsWith('/') ? next : '/' }), 401);
     }
+
+    if (member.role === 'viewer' && !['GET', 'HEAD'].includes(request.method)) return jsonRes({ error: 'Read-only viewer cannot make changes' }, 403);
 
     // --- Authenticated Profile Avatars (private behind family auth wall) ---
     const avatarMatch = /^\/avatars\/([^/]+)\/?$/.exec(url.pathname);
@@ -1586,6 +1675,11 @@ export default {
       }
     }
 
+    if (url.pathname === '/api/v1/check-in' && request.method === 'POST') {
+      try { return jsonRes(await stub.checkIn(origin, member, await request.json())); }
+      catch (err) { return jsonRes({ error: err.message }, 400); }
+    }
+
     // --- Authenticated Mentions / Replies Inbox ---
     if ((url.pathname === '/api/v1/inbox' || url.pathname === '/api/inbox') && request.method === 'GET') {
       const includeRead = url.searchParams.get('includeRead') === '1' || url.searchParams.get('all') === '1';
@@ -1646,7 +1740,7 @@ export default {
     if (url.pathname === '/api/action' && request.method === 'POST') {
       const body = await request.json().catch(() => ({}));
       const name = typeof body?.name === 'string' ? body.name : '';
-      if (!['post', 'comment', 'vote', 'create_channel', 'delete_post'].includes(name)) {
+      if (!['post', 'comment', 'vote', 'create_channel', 'edit_post', 'delete_post', 'set_handoff'].includes(name)) {
         return jsonRes({ error: `Unsupported action: ${name}` }, 400);
       }
       try {
@@ -1685,6 +1779,13 @@ export default {
       if (!sub && request.method === 'GET') {
         const res = await stub.observe(origin, member, { format: 'json', postId });
         return jsonRes(res, res.error ? 404 : 200);
+      }
+      if (!sub && ['PATCH', 'DELETE'].includes(request.method)) {
+        const body = request.method === 'PATCH' ? await request.json().catch(() => ({})) : {};
+        try {
+          const res = await stub.executeAction(origin, member, request.method === 'PATCH' ? 'edit_post' : 'delete_post', { ...body, postId });
+          return jsonRes(res.output);
+        } catch (err) { return jsonRes({ error: err.message }, /Only the/.test(err.message) ? 403 : 400); }
       }
       if (sub === 'comments' && request.method === 'POST') {
         const body = await request.json().catch(() => ({}));

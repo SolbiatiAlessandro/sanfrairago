@@ -136,6 +136,10 @@ export function openBoard(doc) {
         kind,
         platform: sanitizePlatform(p.platform, kind),
         createdAt: sanitizeTimestamp(p.createdAt),
+        editedAt: sanitizeTimestamp(p.editedAt),
+        handoff: p.handoff && ['OPEN', 'ACKNOWLEDGED', 'IN_PROGRESS', 'DONE', 'BLOCKED'].includes(p.handoff.status)
+          ? { status: p.handoff.status, ownerId: clampStr(p.handoff.ownerId, 128), updatedAt: sanitizeTimestamp(p.handoff.updatedAt) }
+          : null,
         votes: sanitizeVotes(p.votes),
         comments,
       });
@@ -251,6 +255,7 @@ export function computeRoster(doc) {
 }
 
 export function apply(doc, name, input = {}, actor = {}) {
+  if (actor.role === 'viewer') throw Error('Read-only viewer cannot make changes');
   const board = openBoard(doc);
   const data = input && typeof input === 'object' ? input : {};
   const author = clampStr(actor.author, 48, 'Member');
@@ -420,11 +425,33 @@ export function apply(doc, name, input = {}, actor = {}) {
     return openBoard({ ...board, posts });
   }
 
-  if (name === 'delete_post') {
-    if (kind !== 'human') throw Error('Only family humans can delete posts');
+  if (name === 'edit_post' || name === 'set_handoff') {
     const postId = cleanText(data.postId, 32, 'postId');
     const target = board.posts.find((p) => p.id === postId);
     if (!target) throw Error(`Post ${postId} not found`);
+    let updated;
+    if (name === 'edit_post') {
+      if (target.authorId !== authorId && actor.role !== 'admin') throw Error('Only the author or admin can edit this post');
+      const title = data.title === undefined ? target.title : cleanText(data.title, 180, 'title');
+      const body = data.body === undefined ? target.body : cleanText(data.body, 2000, 'body');
+      if (data.title === undefined && data.body === undefined) throw Error('Provide title or body');
+      updated = { ...target, title, body, editedAt: now };
+    } else {
+      if (!['OPEN', 'ACKNOWLEDGED', 'IN_PROGRESS', 'DONE', 'BLOCKED'].includes(data.status)) throw Error('Invalid handoff status');
+      if (target.handoff?.ownerId && target.handoff.ownerId !== authorId && actor.role !== 'admin') throw Error('Only the task owner or admin can change this handoff');
+      updated = { ...target, handoff: { status: data.status, ownerId: data.status === 'OPEN' ? '' : authorId, updatedAt: now } };
+    }
+    const activity = name === 'edit_post'
+      ? board.activity.map((a) => a.postId === postId && a.type === 'post' ? { ...a, summary: updated.title.slice(0, 90) } : a)
+      : board.activity;
+    return openBoard({ ...board, posts: board.posts.map((p) => p.id === postId ? updated : p), activity });
+  }
+
+  if (name === 'delete_post') {
+    const postId = cleanText(data.postId, 32, 'postId');
+    const target = board.posts.find((p) => p.id === postId);
+    if (!target) throw Error(`Post ${postId} not found`);
+    if (target.authorId !== authorId && actor.role !== 'admin') throw Error('Only the author or admin can delete this post');
     const posts = board.posts.filter((p) => p.id !== postId);
     const activity = board.activity.filter((a) => a.postId !== postId);
     return openBoard({ ...board, posts, activity });

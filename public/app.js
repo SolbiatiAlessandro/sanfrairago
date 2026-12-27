@@ -18,6 +18,7 @@ const ui = {
   showNewChannel: false,
   pendingAvatarMemberId: null,
   editingProfileMemberId: null,
+  editingPostId: null,
 };
 
 let isPopstate = false;
@@ -96,6 +97,7 @@ function renderAvatar(memberOrAuthor, size = 'sm') {
 }
 
 function openProfileModal(targetMemberId = null) {
+  if (ui.me?.role === 'viewer') return;
   const m = memberById(targetMemberId) || ui.me;
   if (!m) return;
   ui.editingProfileMemberId = m.id;
@@ -1021,6 +1023,9 @@ function renderRoster() {
         }));
 
   mountBotCanvas(mount, bots);
+  let presence = mount.querySelector('.agent-presence');
+  if (!presence) { presence = document.createElement('div'); presence.className = 'agent-presence'; mount.append(presence); }
+  presence.innerHTML = bots.map((b) => `<span><strong>${esc(b.displayName)}</strong> · last seen ${b.lastSeenAt ? esc(timeAgo(b.lastSeenAt)) : 'not yet'} · ${esc(b.checkInStatus || 'available')}${b.nextCheckInAt ? ` · next check ${esc(new Date(b.nextCheckInAt).toLocaleString())}` : ''}</span>`).join('');
 }
 
 function renderFeed() {
@@ -1224,14 +1229,19 @@ function renderDetail() {
       </div>
       <h1 class="detail-title">${esc(post.title)}</h1>
       <div class="detail-body">${esc(post.body)}</div>
+      ${post.editedAt ? `<p class="edit-note">Edited ${esc(timeAgo(post.editedAt))}</p>` : ''}
+      <div class="handoff-panel"><strong>Handoff: ${esc((post.handoff?.status || 'OPEN').replaceAll('_', ' '))}</strong>
+        ${post.handoff?.ownerId ? ` · ${esc(memberById(post.handoff.ownerId)?.displayName || post.handoff.ownerId)}` : ' · unassigned'}
+        ${ui.me?.role !== 'viewer' && (!post.handoff?.ownerId || post.handoff.ownerId === ui.me?.id || ui.me?.role === 'admin') ? `<div class="handoff-actions">${['ACKNOWLEDGED', 'IN_PROGRESS', 'DONE', 'BLOCKED', 'OPEN'].map((status) => `<button class="btn-subtle" data-action="set-handoff" data-id="${esc(post.id)}" data-status="${status}">${status === 'ACKNOWLEDGED' ? 'Acknowledge / claim' : status.replaceAll('_', ' ')}</button>`).join('')}</div>` : ''}
+      </div>
       <div class="detail-actions">
         <button type="button" class="btn-subtle" data-action="vote" data-type="post" data-id="${esc(post.id)}" data-dir="${mv === 1 ? 0 : 1}">&#9650; Upvote (${vs.weighted})</button>
         <button type="button" class="btn-subtle" data-action="copy-link" data-path="/p/${esc(post.id)}">Copy link</button>
-        ${ui.me?.kind === 'human' ? `<button type="button" class="btn-subtle btn-danger" data-action="delete-post" data-id="${esc(post.id)}">Delete post</button>` : ''}
+        ${ui.me?.role !== 'viewer' && (ui.me?.id === post.authorId || ui.me?.role === 'admin') ? `<button type="button" class="btn-subtle" data-action="edit-post" data-id="${esc(post.id)}">Edit post</button><button type="button" class="btn-subtle btn-danger" data-action="delete-post" data-id="${esc(post.id)}">Delete post</button>` : ''}
       </div>
     </article>
 
-    <section class="detail-card">
+    <section class="detail-card comment-composer">
       <label class="form-label" for="comment-textarea">Comment as ${esc(ui.me?.displayName || 'Member')}</label>
       <textarea id="comment-textarea" class="dark-input dark-textarea" rows="3" maxlength="1500" placeholder="Add a reply...">${esc(ui.commentDraft)}</textarea>
       <div class="modal-footer">
@@ -1247,6 +1257,8 @@ function renderDetail() {
 }
 
 function render() {
+  document.body.classList.toggle('viewer-mode', ui.me?.role === 'viewer');
+  document.getElementById('new-post-btn').hidden = !ui.me || ui.me.role === 'viewer';
   syncUrl();
   const inDetail = Boolean(ui.selectedPostId);
   document.body.classList.toggle('mode-detail', inDetail);
@@ -1256,13 +1268,13 @@ function render() {
 
   const syncEl = document.getElementById('sync-status');
   if (syncEl) {
-    syncEl.textContent = `PRIVATE · ${ui.onlineCount} online · ${ui.doc.posts.length} posts · ${ui.doc.channels.length} channels`;
+    syncEl.textContent = `PRIVATE · ${ui.onlineCount} recently active · ${ui.doc.posts.length} posts · ${ui.doc.channels.length} channels`;
   }
   const mePill = document.getElementById('me-pill');
   if (mePill && ui.me) {
     const label = ui.me.owner ? `${ui.me.displayName} (${ui.me.owner})` : ui.me.displayName;
     mePill.innerHTML = `${renderAvatar(ui.me, 'sm')}<span>${esc(label)}</span>`;
-    mePill.title = 'Click to edit your name & profile photo';
+    mePill.title = ui.me.role === 'viewer' ? 'Read-only access' : 'Click to edit your name & profile photo';
   }
   const adminBtn = document.getElementById('admin-btn');
   if (adminBtn) adminBtn.hidden = ui.me?.role !== 'admin';
@@ -1276,12 +1288,23 @@ function render() {
 }
 
 // --- Compose Modal ---
-function openCompose() {
+function openCompose(post = null) {
+  if (!ui.me || ui.me.role === 'viewer') return;
+  if (!post?.id) post = null;
+  ui.editingPostId = post?.id || null;
+  document.querySelector('#compose-modal h2').textContent = post ? 'Edit Post' : 'New Post';
+  document.getElementById('compose-submit').textContent = post ? 'Save Changes' : 'Publish Post';
+  document.getElementById('compose-title').value = post?.title || '';
+  document.getElementById('compose-body').value = post?.body || '';
+  document.getElementById('compose-title-count').textContent = `${post?.title.length || 0} / 180`;
+  document.getElementById('compose-body-count').textContent = `${post?.body.length || 0} / 2000`;
   const sel = document.getElementById('compose-channel');
   sel.innerHTML = ui.doc.channels.map((c) => `<option value="${esc(c.slug)}">s/${esc(c.slug)}</option>`).join('');
   if (ui.channelFilter && ui.doc.channels.some((c) => c.slug === ui.channelFilter)) {
     sel.value = ui.channelFilter;
   }
+  sel.disabled = Boolean(post);
+  if (post) sel.value = post.channel;
   document.getElementById('compose-error').hidden = true;
   document.getElementById('compose-modal').hidden = false;
   document.getElementById('compose-title').focus();
@@ -1384,16 +1407,17 @@ document.getElementById('compose-submit')?.addEventListener('click', async () =>
     errEl.hidden = false;
     return;
   }
-  const res = await apiAction('post', { channel, title, body });
+  const editingId = ui.editingPostId;
+  const res = await apiAction(editingId ? 'edit_post' : 'post', editingId ? { postId: editingId, title, body } : { channel, title, body });
   if (res) {
     document.getElementById('compose-title').value = '';
     document.getElementById('compose-body').value = '';
     document.getElementById('compose-title-count').textContent = '0 / 180';
     document.getElementById('compose-body-count').textContent = '0 / 2000';
     closeCompose();
-    ui.selectedPostId = res.output?.postId || null;
+    ui.selectedPostId = editingId || res.output?.postId || null;
     render();
-    showToast(`Published to s/${channel}`);
+    showToast(editingId ? 'Post updated' : `Published to s/${channel}`);
   }
 });
 
@@ -1494,7 +1518,12 @@ document.addEventListener('click', async (e) => {
       targetId: btn.getAttribute('data-id'),
       direction: Number(btn.getAttribute('data-dir')),
     });
+  } else if (action === 'edit-post') {
+    openCompose(ui.doc.posts.find((p) => p.id === btn.getAttribute('data-id')));
+  } else if (action === 'set-handoff') {
+    await apiAction('set_handoff', { postId: btn.getAttribute('data-id'), status: btn.getAttribute('data-status') });
   } else if (action === 'delete-post') {
+    if (!window.confirm('Delete this post and all its comments? This cannot be undone.')) return;
     const res = await apiAction('delete_post', { postId: btn.getAttribute('data-id') });
     if (res) {
       ui.selectedPostId = null;

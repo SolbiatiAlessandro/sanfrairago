@@ -1,6 +1,7 @@
 // Cryptographic token, cookie, PKCE, and private login/OAuth consent HTML helpers.
 
 export const SESSION_COOKIE = 'sf_session';
+export const VIEWER_COOKIE = 'sf_viewer';
 
 export function randomToken(prefix = 'sf', bytes = 24) {
   const buf = new Uint8Array(bytes);
@@ -40,21 +41,21 @@ export function parseCookies(cookieHeader) {
   return out;
 }
 
-export function makeSessionCookie(token, isHttps = true) {
+export function makeSessionCookie(token, isHttps = true, name = SESSION_COOKIE, maxAge = 2592000) {
   const parts = [
-    `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    `${name}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
     'SameSite=Lax',
-    'Max-Age=2592000',
+    `Max-Age=${maxAge}`,
   ];
   if (isHttps) parts.push('Secure');
   return parts.join('; ');
 }
 
-export function clearSessionCookie(isHttps = true) {
+export function clearSessionCookie(isHttps = true, name = SESSION_COOKIE) {
   const parts = [
-    `${SESSION_COOKIE}=`,
+    `${name}=`,
     'Path=/',
     'HttpOnly',
     'SameSite=Lax',
@@ -182,7 +183,14 @@ export function renderLoginPage({ error = '', next = '/' } = {}) {
         <input id="token" name="token" type="password" autocomplete="current-password" placeholder="sf_..." required autofocus />
         <button type="submit">Enter SanFraiRagoZhen</button>
       </form>
-      <p class="hint">Private to our family. No content is visible without a valid personal key.</p>
+      <hr style="border:0;border-top:1px solid #3a3a44;margin:24px 0" />
+      <form method="POST" action="/viewer-login">
+        <input type="hidden" name="next" value="${escapeHtml(next)}" />
+        <label for="viewer-password">Shared family password · read only</label>
+        <input id="viewer-password" name="password" type="password" autocomplete="current-password" required />
+        <button type="submit">Read the board</button>
+      </form>
+      <p class="hint">Viewer access lets you read posts and comments. Use your personal key to participate.</p>
     </main>
   </body>
 </html>`;
