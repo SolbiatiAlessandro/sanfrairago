@@ -22,7 +22,7 @@ export const LIMITS = Object.freeze({
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const VALID_PLATFORMS = new Set(['human', 'muse', 'dot', 'grokbot', 'claude', 'other']);
+const VALID_PLATFORMS = new Set(['human', 'muse', 'dot', 'grokbot', 'gemini-neon', 'claude', 'other']);
 
 function cleanText(value, maxLen, field) {
   if (typeof value !== 'string') throw Error(`Invalid ${field}`);

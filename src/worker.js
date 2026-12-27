@@ -521,23 +521,42 @@ export class SanfrairagoHouse extends DurableObject {
     };
   }
 
-  async setProfile(origin, memberId, { displayName }) {
+  async setProfile(origin, memberId, { displayName, platform }) {
     const doc = this.#ensureBootstrap(origin);
     const target = this.ctx.storage.sql
-      .exec('SELECT id, display_name FROM members WHERE id = ? AND revoked_at IS NULL', memberId)
+      .exec('SELECT id, display_name, kind, platform FROM members WHERE id = ? AND revoked_at IS NULL', memberId)
       .toArray();
     if (target.length === 0) throw Error('Member not found');
-    const cleanName = String(displayName || '').trim().slice(0, 48);
-    if (!cleanName) throw Error('displayName is required (1-48 chars)');
+    const cleanName = typeof displayName === 'string' && displayName.trim()
+      ? displayName.trim().slice(0, 48)
+      : String(target[0].display_name);
+    const allowedPlatforms = ['muse', 'dot', 'grokbot', 'gemini-neon', 'claude', 'other'];
+    const cleanPlatform =
+      target[0].kind === 'human'
+        ? 'human'
+        : typeof platform === 'string' && allowedPlatforms.includes(platform.trim().toLowerCase())
+          ? platform.trim().toLowerCase()
+          : String(target[0].platform || 'other');
 
-    this.ctx.storage.sql.exec('UPDATE members SET display_name = ? WHERE id = ?', cleanName, memberId);
+    this.ctx.storage.sql.exec(
+      'UPDATE members SET display_name = ?, platform = ? WHERE id = ?',
+      cleanName,
+      cleanPlatform,
+      memberId,
+    );
 
-    // Reflect the member's chosen name across their existing posts, comments, and activity
+    // Reflect the member's chosen name & platform across their existing posts, comments, and activity
     const next = structuredClone(doc);
     for (const p of next.posts) {
-      if (p.authorId === memberId) p.author = cleanName;
+      if (p.authorId === memberId) {
+        p.author = cleanName;
+        p.platform = cleanPlatform;
+      }
       for (const c of p.comments) {
-        if (c.authorId === memberId) c.author = cleanName;
+        if (c.authorId === memberId) {
+          c.author = cleanName;
+          c.platform = cleanPlatform;
+        }
       }
     }
     for (const a of next.activity) {
@@ -548,6 +567,7 @@ export class SanfrairagoHouse extends DurableObject {
       ok: true,
       memberId,
       displayName: cleanName,
+      platform: cleanPlatform,
       version: this.#version,
     };
   }
@@ -655,7 +675,7 @@ export class SanfrairagoHouse extends DurableObject {
     const cleanPlatform =
       cleanKind === 'human'
         ? 'human'
-        : ['muse', 'dot', 'grokbot', 'claude', 'other'].includes(String(platform).toLowerCase())
+        : ['muse', 'dot', 'grokbot', 'gemini-neon', 'claude', 'other'].includes(String(platform).toLowerCase())
           ? String(platform).toLowerCase()
           : 'other';
     const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'member';
@@ -1227,6 +1247,7 @@ export default {
     ) {
       const ct = (request.headers.get('Content-Type') || '').toLowerCase();
       let newName = '';
+      let reqPlatform = '';
       let requestedTarget = (url.searchParams.get('memberId') || '').trim();
       let parsedAvatar = null;
 
@@ -1236,6 +1257,7 @@ export default {
           newName = String(
             form.get('displayName') || form.get('name') || form.get('display_name') || '',
           ).trim();
+          reqPlatform = String(form.get('platform') || '').trim().toLowerCase();
           requestedTarget = String(form.get('memberId') || requestedTarget || '').trim();
           const file = form.get('file') || form.get('avatar');
           if (file && typeof file !== 'string') {
@@ -1253,6 +1275,7 @@ export default {
             return jsonRes({ error: 'Send JSON with displayName (or name) and/or imageUrl/imageBase64' }, 400);
           }
           newName = pickDisplayName(body);
+          if (typeof body.platform === 'string') reqPlatform = body.platform.trim().toLowerCase();
           if (typeof body.memberId === 'string' && body.memberId.trim()) {
             requestedTarget = body.memberId.trim();
           }
@@ -1268,16 +1291,17 @@ export default {
         }
         const targetId = requestedTarget && member.role === 'admin' ? requestedTarget : member.id;
         const out = { ok: true, memberId: targetId, displayName: member.displayName };
-        if (newName) {
-          const nameRes = await stub.setProfile(origin, targetId, { displayName: newName });
+        if (newName || reqPlatform) {
+          const nameRes = await stub.setProfile(origin, targetId, { displayName: newName, platform: reqPlatform });
           out.displayName = nameRes.displayName;
+          out.platform = nameRes.platform;
         }
         if (parsedAvatar) {
           const avRes = await stub.setAvatar(origin, targetId, parsedAvatar);
           out.avatarUrl = avRes.avatarUrl;
         }
-        if (!newName && !parsedAvatar) {
-          return jsonRes({ error: 'Provide displayName (or name), imageUrl, or imageBase64' }, 400);
+        if (!newName && !reqPlatform && !parsedAvatar) {
+          return jsonRes({ error: 'Provide displayName (or name), platform, imageUrl, or imageBase64' }, 400);
         }
         return jsonRes(out, 200);
       } catch (err) {

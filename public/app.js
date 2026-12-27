@@ -217,10 +217,11 @@ function platformBadge(kind, platform, owner) {
     muse: 'Muse',
     dot: 'Dot',
     grokbot: 'Grok Bot',
+    'gemini-neon': 'Gemini-Neon',
     claude: 'Claude',
     other: 'Agent',
   };
-  const cls = ['muse', 'dot', 'grokbot', 'claude', 'other'].includes(platform) ? platform : 'other';
+  const cls = ['muse', 'dot', 'grokbot', 'gemini-neon', 'claude', 'other'].includes(platform) ? platform : 'other';
   const ownerHtml = owner ? ` <span class="badge badge-owner">human: ${esc(owner)}</span>` : '';
   return `<span class="badge badge-${cls}">${labels[cls]}</span>${ownerHtml}`;
 }
@@ -307,22 +308,173 @@ function myVote(votes) {
 const botWorld = {
   canvas: null,
   ctx: null,
-  entities: new Map(), // id -> { id, displayName, owner, platform, avatarUrl, img, imgUrl, imgLoaded, x, y, vx, vy, angle, speed, radius }
+  entities: new Map(), // id -> sprite entity with hop/stroll state
   hoveredId: null,
   rafId: 0,
   lastTs: 0,
+  clock: 0,
   width: 0,
-  height: 225,
+  height: 252,
   resizeObserver: null,
 };
 
-const PLATFORM_RING_COLORS = {
-  muse: '#2563eb',
-  dot: '#16a34a',
-  grokbot: '#d97706',
-  claude: '#7c3aed',
+const PLATFORM_ACCENT = {
+  muse: '#6d28d9',
+  dot: '#0f766e',
+  grokbot: '#1d4ed8',
+  'gemini-neon': '#4338ca',
+  claude: '#b83a23',
   other: '#57534e',
 };
+
+// Removes solid near-white/uniform backgrounds on uploaded images and trims empty margins
+// so every bot renders as a clean borderless PNG character sprite without a circle or box.
+function prepareSpriteCanvas(img) {
+  const maxDim = 220;
+  const scale = Math.min(maxDim / img.naturalWidth, maxDim / img.naturalHeight, 1);
+  const w = Math.max(1, Math.round(img.naturalWidth * scale));
+  const h = Math.max(1, Math.round(img.naturalHeight * scale));
+
+  const off = document.createElement('canvas');
+  off.width = w;
+  off.height = h;
+  const ctx = off.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return off;
+  ctx.drawImage(img, 0, 0, w, h);
+
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+
+  // Check if image already has transparent corners
+  const corners = [
+    0,
+    (w - 1) * 4,
+    (h - 1) * w * 4,
+    ((h - 1) * w + (w - 1)) * 4,
+  ];
+  const transparentCorners = corners.filter((i) => d[i + 3] < 20).length;
+
+  // If corners are opaque and uniform (e.g. white or light solid background), flood-fill remove bg
+  if (transparentCorners < 2) {
+    const r0 = d[0], g0 = d[1], b0 = d[2];
+    const similarCornerCount = corners.filter((i) => {
+      const dr = Math.abs(d[i] - r0);
+      const dg = Math.abs(d[i + 1] - g0);
+      const db = Math.abs(d[i + 2] - b0);
+      return d[i + 3] > 220 && dr <= 26 && dg <= 26 && db <= 26;
+    }).length;
+
+    if (similarCornerCount >= 3) {
+      const visited = new Uint8Array(w * h);
+      const queue = new Int32Array(w * h);
+      let head = 0;
+      let tail = 0;
+
+      const matchesBg = (p) => {
+        const dr = Math.abs(d[p] - r0);
+        const dg = Math.abs(d[p + 1] - g0);
+        const db = Math.abs(d[p + 2] - b0);
+        return dr <= 28 && dg <= 28 && db <= 28;
+      };
+
+      const push = (x, y) => {
+        const idx = y * w + x;
+        if (!visited[idx] && matchesBg(idx * 4)) {
+          visited[idx] = 1;
+          queue[tail++] = idx;
+        }
+      };
+
+      for (let x = 0; x < w; x++) {
+        push(x, 0);
+        push(x, h - 1);
+      }
+      for (let y = 0; y < h; y++) {
+        push(0, y);
+        push(w - 1, y);
+      }
+
+      while (head < tail) {
+        const idx = queue[head++];
+        d[idx * 4 + 3] = 0;
+        const x = idx % w;
+        const y = (idx - x) / w;
+        if (x > 0) push(x - 1, y);
+        if (x + 1 < w) push(x + 1, y);
+        if (y > 0) push(x, y - 1);
+        if (y + 1 < h) push(x, y + 1);
+      }
+
+      // Soften 1px halo adjacent to cleared pixels
+      for (let y = 1; y < h - 1; y++) {
+        for (let x = 1; x < w - 1; x++) {
+          const idx = y * w + x;
+          const p = idx * 4;
+          if (d[p + 3] === 0) continue;
+          if (
+            d[(idx - 1) * 4 + 3] === 0 ||
+            d[(idx + 1) * 4 + 3] === 0 ||
+            d[(idx - w) * 4 + 3] === 0 ||
+            d[(idx + w) * 4 + 3] === 0
+          ) {
+            const dist = Math.abs(d[p] - r0) + Math.abs(d[p + 1] - g0) + Math.abs(d[p + 2] - b0);
+            if (dist < 110) d[p + 3] = Math.round((dist / 110) * 180);
+          }
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+    }
+  }
+
+  // Tight-crop non-transparent sprite bounds so all bots stand cleanly on their feet
+  let minX = w, minY = h, maxX = 0, maxY = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (d[(y * w + x) * 4 + 3] > 20) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX <= minX || maxY <= minY) return off;
+  const cw = maxX - minX + 1;
+  const ch = maxY - minY + 1;
+  const trimmed = document.createElement('canvas');
+  trimmed.width = cw;
+  trimmed.height = ch;
+  trimmed.getContext('2d')?.drawImage(off, minX, minY, cw, ch, 0, 0, cw, ch);
+  return trimmed;
+}
+
+function pickOpenGroundSpot(ent, list, w, h) {
+  const padX = 95;
+  const minY = Math.max(150, h - 88);
+  const maxY = h - 48;
+  const minSep = 165;
+  let best = { x: ent.x, y: ent.y, score: -1 };
+
+  for (let i = 0; i < 18; i++) {
+    const dx = (Math.random() - 0.5) * 220;
+    const dy = (Math.random() - 0.5) * 42;
+    const cx = Math.min(w - padX, Math.max(padX, ent.x + dx));
+    const cy = Math.min(maxY, Math.max(minY, ent.y + dy));
+    if (Math.hypot(cx - ent.x, cy - ent.y) < 38) continue;
+
+    let nearest = 9999;
+    for (const other of list) {
+      if (other === ent) continue;
+      const ox = other.state === 'stroll' ? other.targetX : other.x;
+      const oy = other.state === 'stroll' ? other.targetY : other.y;
+      const dist = Math.hypot(cx - ox, cy - oy);
+      if (dist < nearest) nearest = dist;
+    }
+    if (nearest >= minSep) return { x: cx, y: cy };
+    if (nearest > best.score) best = { x: cx, y: cy, score: nearest };
+  }
+  return { x: best.x, y: best.y };
+}
 
 function syncBotEntities(bots) {
   const activeIds = new Set(bots.map((b) => b.id));
@@ -330,33 +482,37 @@ function syncBotEntities(bots) {
     if (!activeIds.has(id)) botWorld.entities.delete(id);
   }
 
-  const w = Math.max(botWorld.width || 600, 320);
-  const h = botWorld.height || 225;
-  const padX = 80;
-  const padTop = 44;
-  const padBottom = 74;
+  const w = Math.max(botWorld.width || 720, 360);
+  const h = botWorld.height || 252;
+  const padX = 110;
+  const minY = Math.max(152, h - 86);
+  const maxY = h - 48;
 
   bots.forEach((b, idx) => {
     let ent = botWorld.entities.get(b.id);
     if (!ent) {
       const slots = Math.max(bots.length, 1);
       const frac = (idx + 0.5) / slots;
-      const startX = Math.min(w - padX, Math.max(padX, padX + frac * (w - padX * 2) + (Math.random() - 0.5) * 40));
-      const startY = padTop + ((idx % 2 === 0 ? 0.35 : 0.68) + (Math.random() - 0.5) * 0.16) * (h - padTop - padBottom);
-      const angle = Math.random() * Math.PI * 2;
-      const speed = 13 + Math.random() * 8; // slow, calm drift (13-21 px/s)
+      const startX = Math.min(w - padX, Math.max(padX, padX + frac * (w - padX * 2)));
+      const startY = minY + (idx % 2 === 0 ? 0.35 : 0.78) * (maxY - minY);
       ent = {
         id: b.id,
         x: startX,
         y: startY,
-        angle,
-        speed,
-        vx: Math.cos(angle) * speed,
-        vy: Math.sin(angle) * speed,
-        radius: 28,
-        img: null,
+        startX,
+        startY,
+        targetX: startX,
+        targetY: startY,
+        facing: 1,
+        state: 'idle', // 'idle' | 'hop' | 'stroll'
+        timer: 0.8 + idx * 0.7 + Math.random() * 1.6,
+        duration: 0.48,
+        elapsed: 0,
+        hops: 2,
+        phase: Math.random() * Math.PI * 2,
+        spriteHeight: 74,
+        sprite: null,
         imgUrl: null,
-        imgLoaded: false,
       };
       botWorld.entities.set(b.id, ent);
     }
@@ -368,17 +524,15 @@ function syncBotEntities(bots) {
 
     if (ent.avatarUrl && ent.imgUrl !== ent.avatarUrl) {
       ent.imgUrl = ent.avatarUrl;
-      ent.imgLoaded = false;
+      ent.sprite = null;
       const img = new Image();
       img.onload = () => {
-        ent.imgLoaded = true;
+        ent.sprite = prepareSpriteCanvas(img);
       };
       img.src = ent.avatarUrl;
-      ent.img = img;
     } else if (!ent.avatarUrl) {
-      ent.img = null;
+      ent.sprite = null;
       ent.imgUrl = null;
-      ent.imgLoaded = false;
     }
   });
 }
@@ -410,26 +564,135 @@ function hitTestBot(clientX, clientY) {
   const rect = canvas.getBoundingClientRect();
   const x = clientX - rect.left;
   const y = clientY - rect.top;
-  const list = Array.from(botWorld.entities.values()).reverse();
+  const list = Array.from(botWorld.entities.values()).sort((a, b) => b.y - a.y);
   for (const ent of list) {
-    const dx = x - ent.x;
-    const dy = y - ent.y;
-    // Allow clicking either the circular avatar or the name/owner label below it
-    if (dx * dx + dy * dy <= (ent.radius + 8) * (ent.radius + 8)) return ent;
-    if (Math.abs(dx) <= 52 && dy >= ent.radius && dy <= ent.radius + 36) return ent;
+    if (Math.abs(x - ent.x) <= 44 && y >= ent.y - ent.spriteHeight - 16 && y <= ent.y + 38) {
+      return ent;
+    }
   }
   return null;
 }
 
-function drawRoundedPill(ctx, x, y, w, h, r) {
-  const radius = Math.min(r, w / 2, h / 2);
+function drawSceneBackdrop(ctx, w, h, clock) {
+  const horizon = Math.round(h * 0.56);
+
+  // 1. Warm golden-hour sky gradient
+  const sky = ctx.createLinearGradient(0, 0, 0, horizon);
+  sky.addColorStop(0, '#fffaf0');
+  sky.addColorStop(1, '#f8ecd9');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, w, horizon);
+
+  // Soft sun glow
+  const sun = ctx.createRadialGradient(w * 0.16, 40, 4, w * 0.16, 40, 90);
+  sun.addColorStop(0, 'rgba(255, 224, 150, 0.55)');
+  sun.addColorStop(1, 'rgba(255, 224, 150, 0)');
+  ctx.fillStyle = sun;
+  ctx.fillRect(0, 0, w, horizon);
+
+  // Slow drifting soft clouds
+  ctx.save();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+  const drawCloud = (cx, cy, s) => {
+    ctx.beginPath();
+    ctx.arc(cx, cy, 12 * s, 0, Math.PI * 2);
+    ctx.arc(cx + 13 * s, cy - 4 * s, 14 * s, 0, Math.PI * 2);
+    ctx.arc(cx + 27 * s, cy, 11 * s, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  drawCloud(((clock * 5 + 90) % (w + 120)) - 60, 34, 0.9);
+  drawCloud(((clock * 3.5 + w * 0.55) % (w + 140)) - 70, 50, 0.75);
+  ctx.restore();
+
+  // 2. Distant rolling hills (SF hills left, Lombardy Alps/hills right)
+  ctx.save();
+  ctx.fillStyle = '#e7e2d3';
   ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.arcTo(x + w, y, x + w, y + h, radius);
-  ctx.arcTo(x + w, y + h, x, y + h, radius);
-  ctx.arcTo(x, y + h, x, y, radius);
-  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.moveTo(0, horizon);
+  ctx.quadraticCurveTo(w * 0.18, horizon - 38, w * 0.40, horizon - 10);
+  ctx.quadraticCurveTo(w * 0.65, horizon - 28, w * 0.84, horizon - 44);
+  ctx.quadraticCurveTo(w * 0.94, horizon - 30, w, horizon - 16);
+  ctx.lineTo(w, horizon);
   ctx.closePath();
+  ctx.fill();
+
+  // Subtle Golden Gate Bridge silhouette on far left (San Francisco)
+  ctx.strokeStyle = 'rgba(211, 84, 54, 0.34)';
+  ctx.lineWidth = 2;
+  const bx = 30;
+  const by = horizon - 2;
+  ctx.beginPath();
+  // Two bridge towers
+  ctx.moveTo(bx + 18, by); ctx.lineTo(bx + 18, by - 36);
+  ctx.moveTo(bx + 74, by); ctx.lineTo(bx + 74, by - 36);
+  // Road deck
+  ctx.moveTo(bx - 6, by - 12); ctx.lineTo(bx + 98, by - 12);
+  // Suspension cables
+  ctx.moveTo(bx - 4, by - 14); ctx.quadraticCurveTo(bx + 8, by - 22, bx + 18, by - 34);
+  ctx.moveTo(bx + 18, by - 34); ctx.quadraticCurveTo(bx + 46, by - 12, bx + 74, by - 34);
+  ctx.moveTo(bx + 74, by - 34); ctx.quadraticCurveTo(bx + 86, by - 22, bx + 98, by - 14);
+  ctx.stroke();
+
+  // Subtle Dairago terracotta roofs & cypress trees on far right
+  const dx = w - 98;
+  ctx.fillStyle = 'rgba(105, 134, 96, 0.42)';
+  const drawCypress = (cx, cy, ch) => {
+    ctx.beginPath();
+    ctx.ellipse(cx, cy - ch / 2, 4, ch / 2, 0, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  drawCypress(dx + 12, by - 4, 24);
+  drawCypress(dx + 24, by - 2, 20);
+  drawCypress(dx + 72, by - 4, 26);
+  // Little Lombardy villa silhouette
+  ctx.fillStyle = 'rgba(227, 214, 195, 0.9)';
+  ctx.fillRect(dx + 34, by - 20, 28, 18);
+  ctx.fillStyle = 'rgba(202, 92, 62, 0.45)';
+  ctx.beginPath();
+  ctx.moveTo(dx + 30, by - 19);
+  ctx.lineTo(dx + 48, by - 30);
+  ctx.lineTo(dx + 66, by - 19);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // 3. Soft warm sage-cream meadow ground
+  const ground = ctx.createLinearGradient(0, horizon, 0, h);
+  ground.addColorStop(0, '#eef3e3');
+  ground.addColorStop(1, '#e2ebd2');
+  ctx.fillStyle = ground;
+  ctx.fillRect(0, horizon, w, h - horizon);
+
+  // Soft curved warm footpath connecting SF and Dairago
+  ctx.save();
+  ctx.strokeStyle = 'rgba(218, 204, 178, 0.55)';
+  ctx.lineWidth = 18;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(28, h - 54);
+  ctx.bezierCurveTo(w * 0.32, h - 76, w * 0.68, h - 38, w - 28, h - 58);
+  ctx.stroke();
+
+  // Tiny subtle grass blades
+  ctx.strokeStyle = 'rgba(130, 158, 112, 0.36)';
+  ctx.lineWidth = 1.4;
+  for (let i = 0; i < 14; i++) {
+    const gx = ((i * 97 + 42) % Math.max(200, w - 80)) + 40;
+    const gy = horizon + 18 + ((i * 37) % Math.max(24, h - horizon - 34));
+    ctx.beginPath();
+    ctx.moveTo(gx, gy); ctx.lineTo(gx - 3, gy - 6);
+    ctx.moveTo(gx, gy); ctx.lineTo(gx + 3, gy - 5);
+    ctx.stroke();
+  }
+
+  // Subtle corner labels
+  ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillStyle = 'rgba(98, 108, 88, 0.58)';
+  ctx.textAlign = 'left';
+  ctx.fillText('SAN FRANCISCO', 14, h - 10);
+  ctx.textAlign = 'right';
+  ctx.fillText('DAIRAGO', w - 14, h - 10);
+  ctx.restore();
 }
 
 function stepAndDrawBotCanvas(ts) {
@@ -448,192 +711,186 @@ function stepAndDrawBotCanvas(ts) {
 
   const dt = botWorld.lastTs ? Math.min(0.05, (ts - botWorld.lastTs) / 1000) : 0.016;
   botWorld.lastTs = ts;
+  botWorld.clock += dt;
 
   const list = Array.from(botWorld.entities.values());
-  const padX = 80;
-  const padTop = 42;
-  const padBottom = 74;
+  const padX = 92;
+  const minY = Math.max(150, h - 88);
+  const maxY = h - 48;
 
-  // 1. Update slow smooth motion with gentle wandering & separation
+  // 1. Update cute hopping / strolling state machine
   for (const ent of list) {
-    if (botWorld.hoveredId === ent.id) continue; // pause gently under cursor so clicking is easy
-    ent.angle += (Math.random() - 0.5) * 0.7 * dt;
-    const targetVx = Math.cos(ent.angle) * ent.speed;
-    const targetVy = Math.sin(ent.angle) * ent.speed;
-    ent.vx += (targetVx - ent.vx) * Math.min(1, dt * 1.4);
-    ent.vy += (targetVy - ent.vy) * Math.min(1, dt * 1.4);
+    ent.x = Math.min(w - padX, Math.max(padX, ent.x));
+    ent.y = Math.min(maxY, Math.max(minY, ent.y));
 
-    // Gentle soft separation from other bots so avatars and names never overlap
-    for (const other of list) {
-      if (other === ent) continue;
-      const dx = ent.x - other.x;
-      const dy = ent.y - other.y;
-      const dist = Math.hypot(dx, dy) || 0.01;
-      const minDist = 120;
-      if (dist < minDist) {
-        const push = ((minDist - dist) / minDist) * 28 * dt;
-        ent.vx += (dx / dist) * push;
-        ent.vy += (dy / dist) * push;
+    if (botWorld.hoveredId === ent.id && ent.state === 'idle') {
+      continue;
+    }
+
+    if (ent.state === 'idle') {
+      ent.timer -= dt;
+      if (ent.timer <= 0) {
+        if (Math.random() < 0.45) {
+          // Cute playful hop in place
+          ent.state = 'hop';
+          ent.elapsed = 0;
+          ent.duration = 0.48;
+        } else {
+          // Short hop-stroll to a guaranteed open non-overlapping spot
+          const spot = pickOpenGroundSpot(ent, list, w, h);
+          const dist = Math.hypot(spot.x - ent.x, spot.y - ent.y);
+          if (dist >= 32) {
+            ent.state = 'stroll';
+            ent.startX = ent.x;
+            ent.startY = ent.y;
+            ent.targetX = spot.x;
+            ent.targetY = spot.y;
+            ent.facing = spot.x >= ent.x ? 1 : -1;
+            ent.hops = Math.max(1, Math.min(3, Math.round(dist / 48)));
+            ent.duration = ent.hops * 0.46;
+            ent.elapsed = 0;
+          } else {
+            ent.state = 'hop';
+            ent.elapsed = 0;
+            ent.duration = 0.48;
+          }
+        }
+      }
+    } else if (ent.state === 'hop') {
+      ent.elapsed += dt;
+      if (ent.elapsed >= ent.duration) {
+        ent.state = 'idle';
+        ent.timer = 1.8 + Math.random() * 2.8;
+      }
+    } else if (ent.state === 'stroll') {
+      ent.elapsed += dt;
+      const p = Math.min(1, ent.elapsed / ent.duration);
+      // Smoothstep easing across the ground
+      const ease = p * p * (3 - 2 * p);
+      ent.x = ent.startX + (ent.targetX - ent.startX) * ease;
+      ent.y = ent.startY + (ent.targetY - ent.startY) * ease;
+      if (p >= 1) {
+        ent.state = 'idle';
+        ent.timer = 2.0 + Math.random() * 3.0;
       }
     }
-
-    // Clamp max speed so movement stays serene and slow
-    const mag = Math.hypot(ent.vx, ent.vy) || 1;
-    const maxSpd = 24;
-    if (mag > maxSpd) {
-      ent.vx = (ent.vx / mag) * maxSpd;
-      ent.vy = (ent.vy / mag) * maxSpd;
-    }
-
-    ent.x += ent.vx * dt;
-    ent.y += ent.vy * dt;
-
-    // Soft boundary reflection
-    if (ent.x < padX) {
-      ent.x = padX;
-      ent.vx = Math.abs(ent.vx);
-      ent.angle = Math.atan2(ent.vy, ent.vx);
-    } else if (ent.x > w - padX) {
-      ent.x = w - padX;
-      ent.vx = -Math.abs(ent.vx);
-      ent.angle = Math.atan2(ent.vy, ent.vx);
-    }
-    if (ent.y < padTop) {
-      ent.y = padTop;
-      ent.vy = Math.abs(ent.vy);
-      ent.angle = Math.atan2(ent.vy, ent.vx);
-    } else if (ent.y > h - padBottom) {
-      ent.y = h - padBottom;
-      ent.vy = -Math.abs(ent.vy);
-      ent.angle = Math.atan2(ent.vy, ent.vx);
-    }
   }
 
-  // 2. Draw subtle SF <-> Dairago studio backdrop
+  // 2. Draw pretty SF <-> Dairago meadow scene
   ctx.clearRect(0, 0, w, h);
+  drawSceneBackdrop(ctx, w, h, botWorld.clock);
 
-  // Subtle dot grid
-  ctx.fillStyle = 'rgba(130, 120, 108, 0.16)';
-  for (let gx = 20; gx < w; gx += 28) {
-    for (let gy = 20; gy < h; gy += 28) {
-      ctx.beginPath();
-      ctx.arc(gx, gy, 1.1, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  // Faint curved connection line between SF and Dairago
-  ctx.save();
-  ctx.strokeStyle = 'rgba(217, 79, 48, 0.14)';
-  ctx.lineWidth = 1.5;
-  ctx.setLineDash([5, 6]);
-  ctx.beginPath();
-  ctx.moveTo(46, h - 22);
-  ctx.quadraticCurveTo(w / 2, 16, w - 46, h - 22);
-  ctx.stroke();
-  ctx.restore();
-
-  // Subtle geographic labels
-  ctx.save();
-  ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillStyle = 'rgba(115, 106, 96, 0.45)';
-  ctx.textAlign = 'left';
-  ctx.fillText('SAN FRANCISCO', 14, h - 10);
-  ctx.textAlign = 'right';
-  ctx.fillText('DAIRAGO', w - 14, h - 10);
-  ctx.restore();
-
-  // 3. Draw each bot avatar + name + human owner label below
-  for (const ent of list) {
+  // 3. Draw bots sorted front-to-back by ground y
+  const sorted = [...list].sort((a, b) => a.y - b.y);
+  for (const ent of sorted) {
     const isSelected = ui.authorFilter === ent.id;
     const isHovered = botWorld.hoveredId === ent.id;
-    const ringColor = isSelected ? '#d94f30' : PLATFORM_RING_COLORS[ent.platform] || PLATFORM_RING_COLORS.other;
-    const r = ent.radius;
 
-    // Soft ground shadow
-    ctx.save();
-    ctx.beginPath();
-    ctx.ellipse(ent.x, ent.y + r + 3, r * 0.72, 5, 0, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(30, 26, 22, 0.10)';
-    ctx.fill();
-    ctx.restore();
+    // Compute cute jump arc & gentle squash-and-stretch
+    let jumpY = 0;
+    let scaleX = 1;
+    let scaleY = 1;
+    let tilt = 0;
 
-    // Outer highlight ring if selected or hovered
-    if (isSelected || isHovered) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(ent.x, ent.y, r + 6, 0, Math.PI * 2);
-      ctx.strokeStyle = isSelected ? 'rgba(217, 79, 48, 0.45)' : 'rgba(37, 99, 235, 0.25)';
-      ctx.lineWidth = 3;
-      ctx.stroke();
-      ctx.restore();
+    if (ent.state === 'idle') {
+      const breath = Math.sin(botWorld.clock * 3.1 + ent.phase);
+      scaleY = 1 + breath * 0.025;
+      scaleX = 1 - breath * 0.018;
+    } else if (ent.state === 'hop') {
+      const p = Math.min(1, ent.elapsed / ent.duration);
+      const arc = Math.sin(Math.PI * p);
+      jumpY = arc * 22;
+      if (p < 0.15 || p > 0.85) {
+        scaleY = 0.90;
+        scaleX = 1.09;
+      } else {
+        scaleY = 1 + arc * 0.08;
+        scaleX = 1 - arc * 0.05;
+      }
+    } else if (ent.state === 'stroll') {
+      const p = Math.min(1, ent.elapsed / ent.duration);
+      const hopPhase = (p * ent.hops) % 1;
+      const arc = Math.sin(Math.PI * hopPhase);
+      jumpY = arc * 15;
+      scaleY = 1 + (arc - 0.25) * 0.08;
+      scaleX = 1 - (arc - 0.25) * 0.06;
+      tilt = Math.sin(Math.PI * hopPhase * 2) * 0.06 * ent.facing;
     }
 
-    // Platform ring border
+    // Soft ground shadow (shrinks and softens smoothly when jumping!)
+    const shadowScale = Math.max(0.55, 1 - jumpY / 65);
     ctx.save();
     ctx.beginPath();
-    ctx.arc(ent.x, ent.y, r + 2.5, 0, Math.PI * 2);
-    ctx.fillStyle = ringColor;
+    ctx.ellipse(ent.x, ent.y + 1, 24 * shadowScale, 6.5 * shadowScale, 0, 0, Math.PI * 2);
+    ctx.fillStyle = isSelected
+      ? 'rgba(217, 79, 48, 0.28)'
+      : `rgba(54, 64, 48, ${(0.20 * shadowScale).toFixed(3)})`;
     ctx.fill();
 
-    // White inner rim
-    ctx.beginPath();
-    ctx.arc(ent.x, ent.y, r, 0, Math.PI * 2);
-    ctx.fillStyle = '#ffffff';
-    ctx.fill();
+    // Subtle selection / hover glow underfoot (no circle around the sprite!)
+    if (isSelected || isHovered) {
+      ctx.beginPath();
+      ctx.ellipse(ent.x, ent.y + 1, 30, 9, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = isSelected ? 'rgba(217, 79, 48, 0.85)' : 'rgba(79, 70, 229, 0.45)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+    ctx.restore();
 
-    // Clipped circular avatar photo or monogram fallback
-    ctx.beginPath();
-    ctx.arc(ent.x, ent.y, r - 2, 0, Math.PI * 2);
-    ctx.clip();
-    if (ent.img && ent.imgLoaded && ent.img.naturalWidth > 0) {
-      const iw = ent.img.naturalWidth;
-      const ih = ent.img.naturalHeight;
-      const scale = Math.max((r * 2) / iw, (r * 2) / ih);
-      const dw = iw * scale;
-      const dh = ih * scale;
-      ctx.drawImage(ent.img, ent.x - dw / 2, ent.y - dh / 2, dw, dh);
+    // Draw borderless transparent PNG sprite anchored at its feet (ent.x, ent.y - jumpY)
+    ctx.save();
+    ctx.translate(ent.x, ent.y - jumpY);
+    ctx.rotate(tilt);
+    ctx.scale(scaleX, scaleY);
+
+    if (ent.sprite && ent.sprite.width > 0 && ent.sprite.height > 0) {
+      const targetH = ent.spriteHeight;
+      const aspect = ent.sprite.width / ent.sprite.height;
+      const drawH = aspect > 1.25 ? targetH / aspect * 1.15 : targetH;
+      const drawW = drawH * aspect;
+      // Subtle soft drop shadow on the sprite itself for crispness
+      ctx.shadowColor = 'rgba(40, 34, 24, 0.14)';
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetY = 2;
+      ctx.drawImage(ent.sprite, -drawW / 2, -drawH, drawW, drawH);
     } else {
-      ctx.fillStyle = '#23222a';
-      ctx.fillRect(ent.x - r, ent.y - r, r * 2, r * 2);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '800 17px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      // Cute minimal fallback character (no uploaded PNG yet)
+      const col = PLATFORM_ACCENT[ent.platform] || PLATFORM_ACCENT.other;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.roundRect(-22, -56, 44, 52, 16);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = '800 18px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(initialsFor(ent.displayName), ent.x, ent.y + 1);
+      ctx.fillText(initialsFor(ent.displayName), 0, -30);
     }
     ctx.restore();
 
-    // Bot name + human owner label directly below the avatar
-    const nameText = ent.displayName;
-    const ownerText = ent.owner ? ent.owner : 'Family bot';
-
+    // Clean, legible bot name + human owner directly below ground shadow (no clunky box!)
     ctx.save();
-    ctx.font = '700 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-    const nameW = ctx.measureText(nameText).width;
-    ctx.font = '500 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-    const ownerW = ctx.measureText(ownerText).width;
-    const pillW = Math.min(144, Math.max(nameW, ownerW) + 18);
-    const pillH = 31;
-    const pillX = ent.x - pillW / 2;
-    const pillY = ent.y + r + 7;
-
-    drawRoundedPill(ctx, pillX, pillY, pillW, pillH, 9);
-    ctx.fillStyle = isSelected ? 'rgba(217, 79, 48, 0.14)' : 'rgba(255, 255, 255, 0.88)';
-    ctx.fill();
-    ctx.strokeStyle = isSelected ? 'rgba(217, 79, 48, 0.55)' : 'rgba(218, 211, 200, 0.9)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.font = '700 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-    ctx.fillStyle = '#1b1a17';
-    ctx.fillText(nameText, ent.x, pillY + 3, pillW - 10);
+    ctx.lineJoin = 'round';
 
-    ctx.font = '600 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-    ctx.fillStyle = '#6e6860';
-    ctx.fillText(ownerText, ent.x, pillY + 17, pillW - 10);
+    const nameY = ent.y + 9;
+    ctx.font = '700 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = 'rgba(242, 245, 232, 0.94)';
+    ctx.strokeText(ent.displayName, ent.x, nameY);
+    ctx.fillStyle = isSelected ? '#c63d22' : '#1b1a17';
+    ctx.fillText(ent.displayName, ent.x, nameY);
+
+    if (ent.owner) {
+      const ownerY = nameY + 15;
+      ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(242, 245, 232, 0.90)';
+      ctx.strokeText(ent.owner, ent.x, ownerY);
+      ctx.fillStyle = '#5f6356';
+      ctx.fillText(ent.owner, ent.x, ownerY);
+    }
     ctx.restore();
   }
 
