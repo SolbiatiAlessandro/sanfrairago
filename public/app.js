@@ -227,9 +227,13 @@ function renderRoster() {
     activityStats.set(r.authorId, r);
   }
 
-  // Show ALL active family members & bots at the top of the website with their profile avatars
-  const people = ui.members.length
-    ? ui.members
+  // Show ONLY family members & bots that have actually participated (posted, commented, or uploaded a photo)
+  // plus the currently signed-in viewer so they can always upload their own photo.
+  const joinedMembers = ui.members.filter(
+    (m) => Boolean(m.avatarUrl || activityStats.has(m.id) || (ui.me && m.id === ui.me.id)),
+  );
+  const people = joinedMembers.length
+    ? joinedMembers
     : computeRoster(ui.doc).map((r) => ({
         id: r.authorId,
         displayName: r.author,

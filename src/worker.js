@@ -474,10 +474,12 @@ export class SanfrairagoHouse extends DurableObject {
       .exec('SELECT updated_at FROM member_avatars WHERE member_id = ?', id)
       .toArray();
     const member = this.#rowToMember(rows[0], av.length ? Number(av[0].updated_at) : null);
+    const wasFirstVisit = !rows[0].last_seen_at;
     const now = Date.now();
     this.ctx.storage.sql.exec('UPDATE members SET last_seen_at = ? WHERE id = ?', now, member.id);
+    if (wasFirstVisit) this.#version += 1;
     this.#touchPresence(member.id);
-    return member;
+    return { ...member, lastSeenAt: now };
   }
 
   async getState(origin, memberId, sinceVersion = 0) {
