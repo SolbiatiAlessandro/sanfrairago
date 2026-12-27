@@ -510,7 +510,7 @@ function syncBotEntities(bots) {
         elapsed: 0,
         hops: 2,
         phase: Math.random() * Math.PI * 2,
-        spriteHeight: 74,
+        spriteHeight: 82,
         sprite: null,
         imgUrl: null,
       };
@@ -673,16 +673,24 @@ function drawSceneBackdrop(ctx, w, h, clock) {
   ctx.bezierCurveTo(w * 0.32, h - 76, w * 0.68, h - 38, w - 28, h - 58);
   ctx.stroke();
 
-  // Tiny subtle grass blades
-  ctx.strokeStyle = 'rgba(130, 158, 112, 0.36)';
-  ctx.lineWidth = 1.4;
+  // Soft curved meadow grass tufts & tiny pastel wildflowers
+  ctx.lineWidth = 1.3;
   for (let i = 0; i < 14; i++) {
     const gx = ((i * 97 + 42) % Math.max(200, w - 80)) + 40;
-    const gy = horizon + 18 + ((i * 37) % Math.max(24, h - horizon - 34));
+    const gy = horizon + 18 + ((i * 37) % Math.max(24, h - horizon - 38));
+    ctx.strokeStyle = 'rgba(126, 156, 108, 0.34)';
     ctx.beginPath();
-    ctx.moveTo(gx, gy); ctx.lineTo(gx - 3, gy - 6);
-    ctx.moveTo(gx, gy); ctx.lineTo(gx + 3, gy - 5);
+    ctx.moveTo(gx, gy);
+    ctx.quadraticCurveTo(gx - 2, gy - 4, gx - 5, gy - 6);
+    ctx.moveTo(gx, gy);
+    ctx.quadraticCurveTo(gx + 1, gy - 5, gx + 4, gy - 7);
     ctx.stroke();
+    if (i % 3 === 0) {
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(244, 198, 92, 0.72)' : 'rgba(235, 132, 104, 0.62)';
+      ctx.beginPath();
+      ctx.arc(gx + 3, gy - 7, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   // Subtle corner labels

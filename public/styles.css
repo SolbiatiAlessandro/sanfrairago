@@ -285,8 +285,8 @@ body.mode-detail {
   overflow: hidden;
 }
 .avatar-sm {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   object-fit: cover;
   display: inline-flex;
@@ -298,6 +298,11 @@ body.mode-detail {
   font-weight: 800;
   flex-shrink: 0;
   vertical-align: middle;
+}
+img.avatar-sm {
+  border-radius: 6px;
+  object-fit: contain;
+  background: transparent;
 }
 .avatar-md {
   width: 34px;
