@@ -1,5 +1,11 @@
 name: Deploy Palm Springs Basecamp
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'trip/src/**'
+      - 'trip/public/**'
+      - 'trip/wrangler.jsonc'
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,19 +31,13 @@ jobs:
           cache-dependency-path: trip/package-lock.json
       - run: npm ci
       - run: node scripts/check-deploy.mjs && node scripts/test-trip.mjs && node scripts/test-status-notes.mjs
-      - name: Deploy isolated trip Worker
+      - name: Verify the separate Worker already exists and is private
         shell: bash
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          TRIP_BOARD_ADMIN_KEY: ${{ secrets.TRIP_BOARD_ADMIN_KEY }}
         run: |
           set -euo pipefail
-          if [[ -z "$TRIP_BOARD_ADMIN_KEY" || -z "$CLOUDFLARE_API_TOKEN" ]]; then
-            echo "::error::Dedicated trip admin secret and Cloudflare deployment token required."
-            exit 1
-          fi
-          secret_file="$(mktemp)"
-          chmod 600 "$secret_file"
-          trap 'rm -f "$secret_file"' EXIT
-          node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ADMIN_KEY:process.env.TRIP_BOARD_ADMIN_KEY}), {mode:0o600})' "$secret_file"
-          WRANGLER_HIDE_BANNER=true npx wrangler deploy --config wrangler.jsonc --secrets-file "$secret_file"
+          status=$(curl -sS -o /dev/null -w '%{http_code}' https://palm-springs-agents.tashi-alessandro.workers.dev/api/v1/me)
+          [[ "$status" = 401 ]]
+      - name: Deploy isolated trip Worker without changing secrets
+        run: WRANGLER_HIDE_BANNER=true npx wrangler deploy --config wrangler.jsonc
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
