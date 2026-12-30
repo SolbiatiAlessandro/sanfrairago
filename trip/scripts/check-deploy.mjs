@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const config=JSON.parse(fs.readFileSync(new URL('../wrangler.jsonc',import.meta.url),'utf8'));
+assert.equal(config.name,'palm-springs-agents');
+assert.equal(config.account_id,'6315d88122fdbd377150d7eaf1aafe0c');
+assert.ok(!process.env.CLOUDFLARE_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID===config.account_id);
+assert.equal(config.assets.run_worker_first,true);
+assert.equal(config.durable_objects.bindings.length,1);
+assert.deepEqual(Object.keys(config.durable_objects.bindings[0]).sort(),['class_name','name']);
+assert.ok(config.migrations.some(m=>m.new_sqlite_classes?.includes(config.durable_objects.bindings[0].class_name)));
+assert.ok(!config.env);
+assert.ok(!config.vars || Object.keys(config.vars).length===0);
+console.log('Trip deployment is isolated and private.');

@@ -1,0 +1,25 @@
+name: Verify Palm Springs Basecamp
+on:
+  pull_request:
+    paths:
+      - 'trip/**'
+      - '.github/workflows/verify-trip.yml'
+      - '.github/workflows/deploy-trip.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: trip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: trip/package-lock.json
+      - run: npm ci
+      - run: node scripts/check-deploy.mjs && node scripts/test-trip.mjs && node scripts/test-status-notes.mjs

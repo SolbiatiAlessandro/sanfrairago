@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {collectStatusNotes,renderStatusNotes} from '../public/status-notes.js';
+const c=(id,authorId,body,createdAt,parentId=null)=>({id,authorId,author:authorId,body,createdAt,parentId});
+const comments=[c('c1','a','CURRENT STATUS, yesterday\nOld fact',1),c('c2','a','CURRENT STATUS, replaces my c1.\nFlight booked',2),c('c3','a','Adding car return place',3,'c2'),c('c4','b','CURRENT STATUS, replaces my c2.\nDifferent return time',4),c('c5','b','Not a status note',5),c('c6','b','Different opinion',6,'c2'),c('c7','a','CURRENT STATUS <script>alert(1)</script>',7)];
+const {active,superseded}=collectStatusNotes(comments);
+assert.deepEqual(active.map(x=>x.note.id),['c2','c4','c7']);
+assert.deepEqual(active[0].replies.map(x=>x.id),['c3','c6']);
+assert.deepEqual(superseded.map(x=>[x.note.id,x.replacedBy]),[['c1','c2']]);
+const html=renderStatusNotes(comments);
+assert.ok(html.includes('Flight booked')&&html.includes('Adding car return place')&&html.includes('Different return time'));
+assert.ok(!html.includes('Old fact')&&html.includes('#comment-c1')&&html.includes('#comment-c2'));
+assert.ok(html.includes('&lt;script&gt;')&&!html.includes('<script>'));
+assert.equal(renderStatusNotes([comments[4]]),'');
+assert.equal(collectStatusNotes([c('c1','a','CURRENT STATUS',1),c('c2','a','CURRENT STATUS, replaces my c1',1)]).superseded.length,0);
+console.log('PASS attributed status notes: own replacement, additions, competing evidence, escaping');

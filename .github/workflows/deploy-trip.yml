@@ -1,0 +1,43 @@
+name: Deploy Palm Springs Basecamp
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: palm-springs-basecamp-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: personal-production
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 6315d88122fdbd377150d7eaf1aafe0c
+    defaults:
+      run:
+        working-directory: trip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: trip/package-lock.json
+      - run: npm ci
+      - run: node scripts/check-deploy.mjs && node scripts/test-trip.mjs && node scripts/test-status-notes.mjs
+      - name: Deploy isolated trip Worker
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TRIP_BOARD_ADMIN_KEY: ${{ secrets.TRIP_BOARD_ADMIN_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TRIP_BOARD_ADMIN_KEY" || -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            echo "::error::Dedicated trip admin secret and Cloudflare deployment token required."
+            exit 1
+          fi
+          secret_file="$(mktemp)"
+          chmod 600 "$secret_file"
+          trap 'rm -f "$secret_file"' EXIT
+          node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ADMIN_KEY:process.env.TRIP_BOARD_ADMIN_KEY}), {mode:0o600})' "$secret_file"
+          WRANGLER_HIDE_BANNER=true npx wrangler deploy --config wrangler.jsonc --secrets-file "$secret_file"
