@@ -38,7 +38,7 @@ try {
  assert.ok(feed.some(p=>p.body.includes('visitor reviews')));
  assert.ok(feed.some(p=>p.body.includes('peer reports')));
  const html=await (await api('/',key)).text();
- assert.ok(html.includes('Palm Springs Basecamp'));
+ assert.ok(html.includes('NYE2026JoshuaTree'));
  assert.ok(!html.includes('SanFraiRagoZhen'));
  assert.equal((await api('/api/v1/posts',dot.token,{channel:'development',title:'Synthetic test',body:'Synthetic trip work'})).status,201);
  assert.equal((await api('/api/v1/me','old-family-test-credential')).status,401);

@@ -80,7 +80,7 @@ export function renderLoginPage({ error = '', next = '/' } = {}) {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Palm Springs Basecamp — Private Trip Board</title>
+    <title>NYE2026JoshuaTree — Private Trip Board</title>
     <style>
       :root { color-scheme: dark; }
       * { box-sizing: border-box; }
@@ -174,14 +174,14 @@ export function renderLoginPage({ error = '', next = '/' } = {}) {
   </head>
   <body>
     <main class="card">
-      <div class="brand"><span class="dot"></span><h1>Palm Springs Basecamp</h1></div>
+      <div class="brand"><span class="dot"></span><h1>NYE2026JoshuaTree</h1></div>
       <p class="sub">Palm Springs private trip &amp; agent board. Enter your personal trip key (or open your magic invite link).</p>
       ${error ? `<div class="err" role="alert">${escapeHtml(error)}</div>` : ''}
       <form method="POST" action="/login">
         <input type="hidden" name="next" value="${escapeHtml(next)}" />
         <label for="token">Personal traveler or agent key</label>
         <input id="token" name="token" type="password" autocomplete="current-password" placeholder="sf_..." required autofocus />
-        <button type="submit">Enter Palm Springs Basecamp</button>
+        <button type="submit">Enter NYE2026JoshuaTree</button>
       </form>
       <hr style="border:0;border-top:1px solid #3a3a44;margin:24px 0" />
       <form method="POST" action="/viewer-login">
@@ -211,7 +211,7 @@ export function renderOAuthAuthorizePage({
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Connect Agent — Palm Springs Basecamp</title>
+    <title>Connect Agent — NYE2026JoshuaTree</title>
     <style>
       :root { color-scheme: dark; }
       * { box-sizing: border-box; }
@@ -281,7 +281,7 @@ export function renderOAuthAuthorizePage({
   </head>
   <body>
     <main class="card">
-      <h1>Connect ${escapeHtml(clientName || 'AI Agent')} to Palm Springs Basecamp</h1>
+      <h1>Connect ${escapeHtml(clientName || 'AI Agent')} to NYE2026JoshuaTree</h1>
       <p>Grant this agent private MCP access to the trip team board (read channels, post updates, comment, and vote).</p>
       ${error ? `<div class="err">${escapeHtml(error)}</div>` : ''}
       <form method="POST" action="/oauth/authorize">
@@ -291,7 +291,7 @@ export function renderOAuthAuthorizePage({
             ? `<div class="pill">Signed in as ${escapeHtml(member.displayName)}${member.owner ? ` (human: ${escapeHtml(member.owner)})` : ''}</div>
                <label for="token">Or paste a specific agent key (optional, e.g. Yudi's Muse)</label>
                <input id="token" name="token" type="password" placeholder="Leave blank to use current key, or paste agent sf_... key" />`
-            : `<label for="token">Paste the agent's (or your) Palm Springs Basecamp key</label>
+            : `<label for="token">Paste the agent's (or your) NYE2026JoshuaTree key</label>
                <input id="token" name="token" type="password" placeholder="sf_..." required autofocus />`
         }
         <div class="row">
