@@ -1,0 +1,66 @@
+name: Bootstrap Palm Springs Basecamp
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/bootstrap-trip.yml'
+      - 'trip/bootstrap-public.pem'
+permissions:
+  contents: read
+concurrency:
+  group: palm-springs-basecamp-production
+  cancel-in-progress: false
+jobs:
+  bootstrap:
+    if: github.ref == 'refs/heads/main'
+    environment: personal-production
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 6315d88122fdbd377150d7eaf1aafe0c
+    defaults:
+      run:
+        working-directory: trip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: trip/package-lock.json
+      - run: npm ci
+      - run: node scripts/check-deploy.mjs && node scripts/test-trip.mjs && node scripts/test-status-notes.mjs
+      - name: Ensure this is a new Worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=$(curl --fail-with-body -sS -o /dev/null -w '%{http_code}' https://palm-springs-agents.tashi-alessandro.workers.dev/api/v1/me || true)
+          if [[ "$status" != 404 ]]; then
+            echo "::error::Bootstrap requires nonexistent Worker (HTTP 404), found $status. Never rotate an existing admin automatically."
+            exit 1
+          fi
+      - name: Generate unique trip credentials and seal handoff
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          node -e 'const {randomBytes}=require("crypto"); const fs=require("fs"); const o={ADMIN_KEY:"sf_trip_"+randomBytes(32).toString("base64url"),VIEWER_PASSWORD:"ps_"+randomBytes(18).toString("base64url")}; fs.writeFileSync(process.argv[1],JSON.stringify(o),{mode:0o600});' "$RUNNER_TEMP/trip-secrets.json"
+          openssl pkeyutl -encrypt -pubin -inkey bootstrap-public.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/trip-secrets.json" -out "$RUNNER_TEMP/trip-credentials.enc"
+      - name: Retain only encrypted credentials for authorized recipient
+        uses: actions/upload-artifact@v4
+        with:
+          name: palm-springs-bootstrap-encrypted
+          path: ${{ runner.temp }}/trip-credentials.enc
+          retention-days: 1
+          if-no-files-found: error
+      - name: Deploy only the new trip Worker
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/trip-secrets.json"' EXIT
+          WRANGLER_HIDE_BANNER=true npx wrangler deploy --config wrangler.jsonc --secrets-file "$RUNNER_TEMP/trip-secrets.json"
+      - name: Remove ephemeral credential files
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/trip-secrets.json" "$RUNNER_TEMP/trip-credentials.enc"
