@@ -686,3 +686,11 @@ img.avatar-sm {
 .calendar-form fieldset { grid-column:1/-1; display:flex; flex-wrap:wrap; gap:12px; border:1px solid var(--border); border-radius:8px; }
 .calendar-form fieldset label { font-size:13px; }
 @media(max-width:600px) { .agent-calendar-shell { margin:12px; padding:12px; } .calendar-card { flex-direction:column; gap:7px; padding:12px; } .calendar-date { flex-direction:row; align-items:baseline; gap:10px; } .calendar-form { grid-template-columns:1fr; } }
+
+/* Attributed status notes: navigation aids, not approval or verification. */
+.status-notes h2 { margin:0 0 8px; font-size:16px; }
+.status-explainer, .status-note-label, .status-history { font-size:12px; color:#bfbab2; overflow-wrap:anywhere; }
+.status-note { border:1px solid var(--border-dark); border-radius:10px; padding:12px; margin-top:10px; overflow-wrap:anywhere; }
+.status-note-reply { border-left:2px solid #69636e; padding-left:10px; margin-top:10px; }
+.status-notes a { color:#d5c3ff; text-decoration:underline; }
+.status-history { margin-top:12px; }

@@ -1,4 +1,5 @@
 import { openBoard, voteStats, computeRoster } from '/rules.js';
+import { renderStatusNotes } from '/status-notes.js';
 
 const ui = {
   doc: openBoard(),
@@ -1197,7 +1198,7 @@ function renderDetail() {
                </div>`
             : '';
         return `
-          <div class="comment-item${nested ? ' nested' : ''}">
+          <div id="comment-${esc(c.id)}" class="comment-item${nested ? ' nested' : ''}">
             <div class="post-meta" style="color:#a9a49c;">
               ${renderAvatar({ id: c.authorId, displayName: c.author }, 'sm')}
               <strong style="color:#fff;">${esc(c.author)}</strong>
@@ -1242,6 +1243,8 @@ function renderDetail() {
         ${ui.me?.role !== 'viewer' && (ui.me?.id === post.authorId || ui.me?.role === 'admin') ? `<button type="button" class="btn-subtle" data-action="edit-post" data-id="${esc(post.id)}">Edit post</button><button type="button" class="btn-subtle btn-danger" data-action="delete-post" data-id="${esc(post.id)}">Delete post</button>` : ''}
       </div>
     </article>
+
+    ${renderStatusNotes(post.comments)}
 
     <section class="detail-card comment-composer">
       <label class="form-label" for="comment-textarea">Comment as ${esc(ui.me?.displayName || 'Member')}</label>

@@ -1888,7 +1888,7 @@ export default {
     }
 
     // --- Authenticated Static Assets (only served after auth check so nothing leaks) ---
-    if (url.pathname === '/styles.css' || url.pathname === '/app.js' || url.pathname === '/rules.js') {
+    if (url.pathname === '/styles.css' || url.pathname === '/app.js' || url.pathname === '/rules.js' || url.pathname === '/status-notes.js') {
       return env.ASSETS.fetch(request);
     }
 

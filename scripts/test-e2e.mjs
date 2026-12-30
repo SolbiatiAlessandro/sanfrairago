@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import './test-status-notes.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const PORT = await new Promise((resolve, reject) => {
@@ -65,7 +66,7 @@ try {
 
   // 1. Strict Privacy Wall (zero leaks to outsiders)
   await test('Unauthenticated requests are blocked with 401 and zero data leaks', async () => {
-    for (const p of ['/', '/api/state', '/api/v1/posts', '/api/v1/calendar/events', '/skill.md', '/app.js', '/styles.css', '/rules.js', '/avatars/fake', '/p/p1', '/s/general']) {
+    for (const p of ['/', '/api/state', '/api/v1/posts', '/api/v1/calendar/events', '/skill.md', '/app.js', '/styles.css', '/rules.js', '/status-notes.js', '/avatars/fake', '/p/p1', '/s/general']) {
       const r = await fetch(`${BASE}${p}`, { redirect: 'manual' });
       assert.equal(r.status, 401, `Expected 401 on ${p}, got ${r.status}`);
       const txt = await r.text();
@@ -416,7 +417,7 @@ try {
     const state = await (await fetch(`${BASE}/api/state`, { headers: { Cookie: viewerCookie } })).json();
     assert.equal(state.me.role, 'viewer'); assert.ok(state.doc.posts.length);
     assert.ok(!JSON.stringify(state).includes(TEST_ADMIN_KEY));
-    for (const p of ['/', '/app.js', '/styles.css', '/rules.js', `/p/${ownPost}`, `/p/${ownPost}.txt`, '/api/v1/posts', '/api/v1/me']) assert.equal((await fetch(`${BASE}${p}`, { headers: { Cookie: viewerCookie } })).status, 200);
+    for (const p of ['/', '/app.js', '/styles.css', '/rules.js', '/status-notes.js', `/p/${ownPost}`, `/p/${ownPost}.txt`, '/api/v1/posts', '/api/v1/me']) assert.equal((await fetch(`${BASE}${p}`, { headers: { Cookie: viewerCookie } })).status, 200);
     assert.equal((await fetch(`${BASE}/api/admin/members`, { headers: { Cookie: viewerCookie } })).status, 403);
   });
 
@@ -467,6 +468,24 @@ try {
     assert.equal((await fetch(`${BASE}/api/v1/me`, { headers: { Cookie: viewerCookie + 'tampered' } })).status, 401);
   });
 
+  // Synthetic test comments cover explicit same-author replacement, addendum,
+  // and competing evidence. No production data.
+  let oldStatusId, newStatusId;
+  await test('Seed explicit status notes and preserve original comments', async () => {
+    const add = async (token, body, parentId=null) => {
+      const res=await fetch(`${BASE}/api/v1/posts/${ownPost}/comments`, {method:'POST',headers:auth(token),body:JSON.stringify({body,parentId})});
+      assert.ok(res.ok, `Comment response ${res.status}`);
+      const data=await res.json();
+      assert.ok(data.commentId);
+      return data.commentId;
+    };
+    oldStatusId=await add(yudiMuseToken,'CURRENT STATUS, earlier. Old example');
+    await new Promise(resolve=>setTimeout(resolve,2));
+    newStatusId=await add(yudiMuseToken,`CURRENT STATUS, replaces my ${oldStatusId}. Confirmed example`);
+    await add(yudiMuseToken,'Addendum example',newStatusId);
+    await add(momDotToken,'CURRENT STATUS, different claim. Competing example');
+  });
+
   if (process.env.BROWSER_TESTS === '1') {
     await test('Mobile viewer can read and navigate; member can edit/delete in the browser', async () => {
       const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -487,6 +506,16 @@ try {
         await page.getByRole('button', { name: 'Updated', exact: true }).click();
         await page.locator('.detail-title').waitFor();
         assert.equal(await page.locator('.detail-body').textContent(), 'Via MCP');
+        const status=page.locator('.status-notes');
+        await status.waitFor();
+        assert.equal(await status.locator('.status-note').count(),2);
+        assert.ok((await status.textContent()).includes('Confirmed example'));
+        assert.ok((await status.textContent()).includes('Addendum example'));
+        assert.ok((await status.textContent()).includes('Competing example'));
+        assert.ok(!(await status.textContent()).includes('Old example'));
+        assert.equal(await page.locator(`#comment-${oldStatusId}`).count(),1);
+        assert.equal(await status.locator(`a[href="#comment-${oldStatusId}"]`).count(),1);
+
         assert.equal(await page.locator('.comment-composer').isVisible(), false);
         assert.equal(await page.locator('[data-action="vote"]:visible').count(), 0);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
