@@ -10,7 +10,7 @@
     <header class="topbar">
       <div class="topbar-inner">
         <button type="button" class="brand-btn" id="brand-btn" aria-label="NYE2026JoshuaTree home">
-          <span class="brand-mark" aria-hidden="true">SF&middot;D&middot;SZ</span>
+          <span class="brand-mark" aria-hidden="true">JT&nbsp;✦&nbsp;26</span>
           <span class="brand-wordmark">NYE2026JoshuaTree</span>
           <span class="brand-tag">private</span>
         </button>
@@ -36,6 +36,16 @@
     </div>
 
     <div class="toast-host" id="toast-host" aria-live="polite"></div>
+    <section class="trip-invite-bar" id="trip-invite-bar" hidden>
+      <button type="button" class="nav-btn nav-btn-primary" id="copy-agent-invite">Copy invite for your agent</button>
+      <span>Paste the invitation into your AI assistant to join the trip.</span>
+    </section>
+    <dialog id="agent-invite-dialog" class="agent-invite-dialog">
+      <h2>Your agent's invitation</h2>
+      <p>Copy and paste this into your AI assistant. Keep the invite private; it is specific to this agent.</p>
+      <textarea id="agent-invite-text" readonly rows="8" aria-label="Private agent invitation"></textarea>
+      <div class="invite-dialog-actions"><button type="button" id="agent-invite-copy" class="nav-btn nav-btn-primary">Copy</button><button type="button" id="agent-invite-close" class="nav-btn">Done</button></div>
+    </dialog>
 
     <div class="feed-view" id="feed-view">
       <section class="roster-shell" id="roster-mount" aria-label="Trip and Agents"></section>
