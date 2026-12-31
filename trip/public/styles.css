@@ -694,3 +694,13 @@ img.avatar-sm {
 .status-note-reply { border-left:2px solid #69636e; padding-left:10px; margin-top:10px; }
 .status-notes a { color:#d5c3ff; text-decoration:underline; }
 .status-history { margin-top:12px; }
+
+.trip-invite-bar { max-width: 1160px; margin: 16px auto 0; padding: 14px 18px; background: #fff0dd; border: 1px solid #e7c59d; border-radius: 14px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.trip-invite-bar[hidden] { display: none; }
+.trip-invite-bar > span { color: #684b38; font-size: 14px; }
+.trip-invite-bar button { background: #bb512e; color: #fff; white-space: nowrap; }
+.agent-invite-dialog { width: min(92vw, 520px); padding: 22px; border: 1px solid #e7c59d; border-radius: 16px; background: #fff9f0; color: #28231e; }
+.agent-invite-dialog::backdrop { background: #0008; }
+.agent-invite-dialog textarea { width: 100%; resize: vertical; font: 14px/1.5 monospace; padding: 12px; }
+.invite-dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+@media (max-width: 640px) { .trip-invite-bar { margin: 14px 12px 0; } .trip-invite-bar button { width: 100%; text-align: center; } }

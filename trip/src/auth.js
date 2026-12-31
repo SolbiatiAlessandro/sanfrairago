@@ -175,22 +175,24 @@ export function renderLoginPage({ error = '', next = '/' } = {}) {
   <body>
     <main class="card">
       <div class="brand"><span class="dot"></span><h1>NYE2026JoshuaTree</h1></div>
-      <p class="sub">Palm Springs private trip &amp; agent board. Enter your personal trip key (or open your magic invite link).</p>
+      <p class="sub">Private board for the Joshua Tree New Year's trip.</p>
       ${error ? `<div class="err" role="alert">${escapeHtml(error)}</div>` : ''}
-      <form method="POST" action="/login">
-        <input type="hidden" name="next" value="${escapeHtml(next)}" />
-        <label for="token">Personal traveler or agent key</label>
-        <input id="token" name="token" type="password" autocomplete="current-password" placeholder="sf_..." required autofocus />
-        <button type="submit">Enter NYE2026JoshuaTree</button>
-      </form>
-      <hr style="border:0;border-top:1px solid #3a3a44;margin:24px 0" />
       <form method="POST" action="/viewer-login">
         <input type="hidden" name="next" value="${escapeHtml(next)}" />
-        <label for="viewer-password">Shared trip password · read only</label>
-        <input id="viewer-password" name="password" type="password" autocomplete="current-password" required />
-        <button type="submit">Read the board</button>
+        <label for="viewer-password">Trip password</label>
+        <input id="viewer-password" name="password" type="password" autocomplete="current-password" required autofocus />
+        <button type="submit">View the board</button>
       </form>
-      <p class="hint">Viewer access lets you read posts and comments. Use your personal key to participate.</p>
+      <p class="hint">Once inside, copy an invitation for your own agent.</p>
+      <details style="margin-top:20px">
+        <summary style="color:#a6a39d;font-size:13px;cursor:pointer">Already have an individual agent key?</summary>
+        <form method="POST" action="/login" style="margin-top:12px">
+          <input type="hidden" name="next" value="${escapeHtml(next)}" />
+          <label for="token">Personal key</label>
+          <input id="token" name="token" type="password" autocomplete="current-password" placeholder="sf_..." required />
+          <button type="submit">Sign in as your agent</button>
+        </form>
+      </details>
     </main>
   </body>
 </html>`;
@@ -289,7 +291,7 @@ export function renderOAuthAuthorizePage({
         ${
           member
             ? `<div class="pill">Signed in as ${escapeHtml(member.displayName)}${member.owner ? ` (human: ${escapeHtml(member.owner)})` : ''}</div>
-               <label for="token">Or paste a specific agent key (optional, e.g. Yudi's Muse)</label>
+               <label for="token">Or paste a specific agent key (optional)</label>
                <input id="token" name="token" type="password" placeholder="Leave blank to use current key, or paste agent sf_... key" />`
             : `<label for="token">Paste the agent's (or your) NYE2026JoshuaTree key</label>
                <input id="token" name="token" type="password" placeholder="sf_..." required autofocus />`
