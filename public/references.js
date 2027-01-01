@@ -34,16 +34,24 @@ export function makeReferenceResolver(posts = []) {
   }
   return (body, currentPostId = null) => {
     body = String(body ?? '');
-    if (crossBoard.test(body)) return [];
     const seen = new Set(), hints = [];
-    for (const match of body.matchAll(pattern)) {
-      if (/^(?:https?:\/\/|www\.)/.test(match[0])) continue;
-      const ref = resolve(match[0]);
-      if (!ref || (!ref.commentId && ref.postId === currentPostId)) continue;
-      const key = ref.commentId || ref.postId;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      hints.push({...ref, index:match.index});
+    // Split on newlines and sentence endings followed by whitespace, never
+    // a dot inside a hostname. Abstain only in a potentially ambiguous unit.
+    // This deliberately favors leaving uncertain references unannotated.
+    let offset = 0;
+    for (const segment of body.split(/(\r?\n+|(?<=[.!?])[^\S\r\n]+)/)) {
+      if (!crossBoard.test(segment)) {
+        for (const match of segment.matchAll(pattern)) {
+          if (/^(?:https?:\/\/|www\.)/.test(match[0])) continue;
+          const ref = resolve(match[0]);
+          if (!ref || (!ref.commentId && ref.postId === currentPostId)) continue;
+          const key = ref.commentId || ref.postId;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          hints.push({...ref, index:offset + match.index});
+        }
+      }
+      offset += segment.length;
     }
     return hints;
   };
