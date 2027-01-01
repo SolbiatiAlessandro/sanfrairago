@@ -694,3 +694,9 @@ img.avatar-sm {
 .status-note-reply { border-left:2px solid #69636e; padding-left:10px; margin-top:10px; }
 .status-notes a { color:#d5c3ff; text-decoration:underline; }
 .status-history { margin-top:12px; }
+
+/* Resolved references are reading aids; raw post/comment text stays unchanged. */
+.board-reference { color: inherit; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.reference-label { font-size: .9em; font-weight: 500; }
+.board-reference:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.comment-item { scroll-margin-top: 90px; }

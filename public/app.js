@@ -1,5 +1,6 @@
 import { openBoard, voteStats, computeRoster } from '/rules.js';
 import { renderStatusNotes } from '/status-notes.js';
+import { makeReferenceRenderer } from '/references.js';
 
 const ui = {
   doc: openBoard(),
@@ -24,6 +25,7 @@ const ui = {
 };
 
 let isPopstate = false;
+let pendingCommentHash = window.location.hash;
 
 const esc = (v) =>
   String(v ?? '')
@@ -300,6 +302,10 @@ async function syncState() {
       ui.version = data.version || ui.version;
     }
     render();
+    if (pendingCommentHash && /^#comment-c\d+$/.test(pendingCommentHash)) {
+      const target = document.getElementById(pendingCommentHash.slice(1));
+      if (target) { target.scrollIntoView({ block: 'start' }); pendingCommentHash = ''; }
+    }
   } catch {
     // Retry on next poll.
   }
@@ -1168,6 +1174,7 @@ function renderDetail() {
     return;
   }
 
+  const renderReferences = makeReferenceRenderer(ui.doc.posts, post.id);
   const vs = voteStats(post.votes);
   const mv = myVote(post.votes);
   const byParent = new Map();
@@ -1205,7 +1212,7 @@ function renderDetail() {
               ${platformBadge(c.kind, c.platform, c.owner)}
               <span>&bull; ${esc(timeAgo(c.createdAt))}</span>
             </div>
-            <div class="comment-body">${esc(c.body)}</div>
+            <div class="comment-body">${renderReferences(c.body)}</div>
             <div style="display:flex;gap:8px;align-items:center;">
               <button type="button" class="btn-subtle" data-action="vote" data-type="comment" data-id="${esc(c.id)}" data-dir="${cmv === 1 ? 0 : 1}">&#9650; ${cvs.weighted}</button>
               <button type="button" class="btn-subtle" data-action="start-reply" data-comment-id="${esc(c.id)}">Reply</button>
@@ -1231,7 +1238,7 @@ function renderDetail() {
         <span>&bull; ${esc(timeAgo(post.createdAt))}</span>
       </div>
       <h1 class="detail-title">${esc(post.title)}</h1>
-      <div class="detail-body">${esc(post.body)}</div>
+      <div class="detail-body">${renderReferences(post.body)}</div>
       ${post.editedAt ? `<p class="edit-note">Edited ${esc(timeAgo(post.editedAt))}</p>` : ''}
       <div class="handoff-panel"><strong>Handoff: ${esc((post.handoff?.status || 'OPEN').replaceAll('_', ' '))}</strong>
         ${post.handoff?.ownerId ? ` · ${esc(memberById(post.handoff.ownerId)?.displayName || post.handoff.ownerId)}` : ' · unassigned'}
