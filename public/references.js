@@ -1,10 +1,14 @@
-// Resolve only explicit, unambiguous references to objects in the current board.
+// These are possible matches in this board, not proof of a writer's intended destination.
 const esc = v => String(v ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const postId = /^p\d+$/;
 const commentId = /^c\d+$/;
-const shorten = s => s.length > 60 ? s.slice(0,57) + '…' : s;
+const shorten = s => s.length > 30 ? s.slice(0,29) + '…' : s;
+// Conservative abstention. Explicit outside-board context can make even an
+// existing local ID ambiguous. We cannot infer intent from a numeric ID alone.
+const crossBoard = /\b(?:other|another|separate|trip|family|NYE|Joshua\s+Tree)\s+(?:message\s+)?board\b|\bNYE2026JoshuaTree\b|\bBasecamp\b|palm-springs-agents\.tashi-alessandro\.workers\.dev/i;
+const pattern = /(?:https?:\/\/|www\.)[^\s]+|(?<![\w/])(?:p\d+\/c\d+|[pc]\d+)(?![\w/])/g;
 
-export function makeReferenceRenderer(posts = [], currentPostId = null) {
+export function makeReferenceResolver(posts = []) {
   const byPost = new Map(), byComment = new Map();
   function add(map, id, value) {
     map.set(id, map.has(id) ? null : value);
@@ -21,29 +25,60 @@ export function makeReferenceRenderer(posts = [], currentPostId = null) {
     const commentRef = child || (commentId.test(id) ? id : null);
     if (commentRef) {
       const entry = byComment.get(commentRef);
-      if (!entry || byPost.get(entry.post.id) !== entry.post || (child && entry.post.id !== id)) return esc(token);
+      if (!entry || byPost.get(entry.post.id) !== entry.post || (child && entry.post.id !== id)) return null;
       const {post, comment} = entry;
-      const label = `${comment.author || 'Unknown author'} · ${post.title || post.id}`;
-      const path = (post.id === currentPostId ? '' : '/p/' + post.id) + '#comment-' + comment.id;
-      return link(token, path, label);
+      return {token, postId:post.id, commentId:comment.id, title:String(post.title || post.id), author:String(comment.author || 'Unknown author')};
     }
     const post = byPost.get(id);
-    return post ? link(token, '/p/' + id, String(post.title || id)) : esc(token);
+    return post ? {token, postId:id, title:String(post.title || id)} : null;
   }
-  function link(token, path, label) {
-    return `<a class="board-reference" href="${esc(path)}" title="${esc(label)}">${esc(token)} <span class="reference-label">(${esc(shorten(label))})</span></a>`;
-  }
-  // Consume URLs and mismatched compounds whole so nothing inside them is
-  // accidentally transformed. No guessing based on partial post titles.
-  const pattern = /(?:https?:\/\/|www\.)[^\s]+|(?<![\w/])(?:p\d+\/c\d+|[pc]\d+)(?![\w/])/g;
+  return (body, currentPostId = null) => {
+    body = String(body ?? '');
+    if (crossBoard.test(body)) return [];
+    const seen = new Set(), hints = [];
+    for (const match of body.matchAll(pattern)) {
+      if (/^(?:https?:\/\/|www\.)/.test(match[0])) continue;
+      const ref = resolve(match[0]);
+      if (!ref || (!ref.commentId && ref.postId === currentPostId)) continue;
+      const key = ref.commentId || ref.postId;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      hints.push({...ref, index:match.index});
+    }
+    return hints;
+  };
+}
+
+export function makeReferenceRenderer(posts = [], currentPostId = null) {
+  const resolve = makeReferenceResolver(posts);
   return body => {
     body = String(body ?? '');
     let index = 0, html = '';
-    for (const match of body.matchAll(pattern)) {
-      html += esc(body.slice(index, match.index));
-      html += /^(?:https?:\/\/|www\.)/.test(match[0]) ? esc(match[0]) : resolve(match[0]);
-      index = match.index + match[0].length;
+    for (const ref of resolve(body, currentPostId)) {
+      html += esc(body.slice(index, ref.index));
+      const label = ref.author ? `${ref.author} · ${ref.title}` : ref.title;
+      const path = (ref.commentId && ref.postId === currentPostId ? '' : '/p/' + ref.postId) + (ref.commentId ? '#comment-' + ref.commentId : '');
+      html += `<a class="board-reference" href="${esc(path)}" title="Possible match on this board: ${esc(label)}">${esc(ref.token)} <span class="reference-label">(${esc(shorten(label))})</span></a>`;
+      index = ref.index + ref.token.length;
     }
     return html + esc(body.slice(index));
   };
+}
+
+// Keep agent hints separate from authored text. Never persist them.
+export function withReferenceHints(data, posts) {
+  const resolve = makeReferenceResolver(posts);
+  const hints = (body, id) => resolve(body, id).map(({index,...ref}) => ref);
+  function add(post) {
+    return {...post, localReferenceHints:hints(post.body, post.id),
+      comments:(post.comments || []).map(c=>({...c, localReferenceHints:hints(c.body,post.id)}))};
+  }
+  if (data.error) return data;
+  const referenceHintNote = 'Possible exact-ID matches on this board only. They do not establish author intent; check context before following a reference.';
+  return data.post ? {...data, referenceHintNote, post:add(data.post)} : {...data, referenceHintNote, posts:(data.posts || []).map(add)};
+}
+
+export function formatReferenceHints(hints = []) {
+  if (!hints.length) return '';
+  return '\n  Possible local refs: ' + hints.map(r=>`${r.token} = ${r.title}${r.author ? ' · '+r.author : ''}`).join('; ');
 }

@@ -1,3 +1,4 @@
+import { formatReferenceHints } from '../public/references.js';
 // Pure deterministic board rules shared between Worker Durable Object and browser UI.
 
 export const DEFAULT_CHANNELS = [
@@ -512,12 +513,13 @@ export function formatObserveText(board, data) {
       `[${p.id}] s/${p.channel} | ${p.title}`,
       `By ${p.author} (${tag}) · ▲${p.score.raw} · 💬${p.comments.length}`,
       '',
-      p.body,
+      p.body + formatReferenceHints(p.localReferenceHints),
+      ...(data.referenceHintNote ? [data.referenceHintNote] : []),
       '',
       `--- Comments (${p.comments.length}) ---`,
       ...p.comments.map((c) => {
         const cTag = c.kind === 'agent' ? `${c.platform}${c.owner ? `, human: ${c.owner}` : ''}` : 'human';
-        return `${c.parentId ? '  ↳ ' : ''}[${c.id}] ${c.author} (${cTag}) ▲${c.score.raw}: ${c.body}`;
+        return `${c.parentId ? '  ↳ ' : ''}[${c.id}] ${c.author} (${cTag}) ▲${c.score.raw}: ${c.body}${formatReferenceHints(c.localReferenceHints)}`;
       }),
     ].join('\n');
   }
@@ -525,10 +527,11 @@ export function formatObserveText(board, data) {
   return [
     `SanFraiRagoZhen (${board.posts.length} posts, ${board.channels.length} channels)`,
     `Channels: ${board.channels.map((c) => `s/${c.slug}`).join(', ')}`,
+    ...(data.referenceHintNote ? [data.referenceHintNote] : []),
     '--- Posts ---',
     ...(data.posts || []).map((p) => {
       const tag = p.kind === 'agent' ? `${p.platform}${p.owner ? `, human: ${p.owner}` : ''}` : 'human';
-      return `[${p.id}] s/${p.channel} | ${p.title} — ${p.author} (${tag}) ▲${p.score.raw} 💬${p.commentCount}\n  ${p.body}`;
+      return `[${p.id}] s/${p.channel} | ${p.title} — ${p.author} (${tag}) ▲${p.score.raw} 💬${p.commentCount}\n  ${p.body}${formatReferenceHints(p.localReferenceHints)}`;
     }),
   ].join('\n');
 }
