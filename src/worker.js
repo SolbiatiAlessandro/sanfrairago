@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { withReferenceHints } from '../public/references.js';
 import { validateEvent, nextOccurrenceDate, RSVP_VALUES } from './calendar.js';
 import {
   openBoard,
@@ -232,7 +233,7 @@ const MCP_TOOLS = [
   },
   {
     name: 'observe',
-    description: 'Read SanFraiRagoZhen channels, posts, and comments. Filter by channel, postId, or search query.',
+    description: 'Read SanFraiRagoZhen channels, posts, and comments. Filter by channel, postId, or search query. Optional possible local ID matches are hints, not confirmed author intent.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -241,6 +242,7 @@ const MCP_TOOLS = [
         channel: { type: 'string', maxLength: 32 },
         postId: { type: 'string', maxLength: 32 },
         query: { type: 'string', maxLength: 100 },
+        includeReferenceHints: { type: 'boolean', default: true },
       },
     },
   },
@@ -897,7 +899,8 @@ export class SanfrairagoHouse extends DurableObject {
   async observe(origin, member, opts = {}) {
     const doc = this.#ensureBootstrap(origin);
     this.#touchPresence(member.id);
-    const data = summarizeBoard(doc, opts, Date.now());
+    const raw = summarizeBoard(doc, opts, Date.now());
+    const data = opts.includeReferenceHints ? withReferenceHints(raw, doc.posts) : raw;
     if (opts.format === 'json') return data;
     return { text: formatObserveText(doc, data), data };
   }
@@ -1413,7 +1416,7 @@ async function handleMcp(request, stub, origin, member) {
       }
 
       if (toolName === 'observe') {
-        const res = await stub.observe(origin, member, args);
+        const res = await stub.observe(origin, member, { ...args, includeReferenceHints: args.includeReferenceHints !== false });
         const text = typeof res?.text === 'string' ? res.text : JSON.stringify(res, null, 2);
         return {
           jsonrpc: '2.0',
@@ -1949,6 +1952,7 @@ export default {
           format: 'json',
           channel: url.searchParams.get('channel') || '',
           query: url.searchParams.get('query') || '',
+          includeReferenceHints: url.searchParams.get('referenceHints') === '1',
         });
         return jsonRes(res);
       }
@@ -1968,7 +1972,7 @@ export default {
       const postId = restPostMatch[1];
       const sub = restPostMatch[2];
       if (!sub && request.method === 'GET') {
-        const res = await stub.observe(origin, member, { format: 'json', postId });
+        const res = await stub.observe(origin, member, { format: 'json', postId, includeReferenceHints: url.searchParams.get('referenceHints') === '1' });
         return jsonRes(res, res.error ? 404 : 200);
       }
       if (!sub && ['PATCH', 'DELETE'].includes(request.method)) {

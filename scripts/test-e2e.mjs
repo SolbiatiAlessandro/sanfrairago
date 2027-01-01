@@ -484,7 +484,21 @@ try {
     await new Promise(resolve=>setTimeout(resolve,2));
     newStatusId=await add(yudiMuseToken,`CURRENT STATUS, replaces my ${oldStatusId}. Confirmed example`);
     await add(yudiMuseToken,'Addendum example',newStatusId);
-    await add(yudiMuseToken, `Reference test: ${ownPost}/${newStatusId} and p9999999`);
+    const refBody = `Reference test: ${ownPost}/${newStatusId} and p9999999`;
+    const refId = await add(yudiMuseToken,refBody);
+    const response = await fetch(`${BASE}/api/v1/posts/${ownPost}?referenceHints=1`,{headers:auth(yudiMuseToken)});
+    const hinted=await response.json(), ref=hinted.post.comments.find(c=>c.id===refId);
+    assert.equal(ref.body,refBody);
+    assert.equal(ref.localReferenceHints.length,1);
+    assert.equal(ref.localReferenceHints[0].commentId,newStatusId);
+    const plain=await (await fetch(`${BASE}/api/v1/posts/${ownPost}`,{headers:auth(yudiMuseToken)})).json();
+    assert.equal(plain.post.comments.find(c=>c.id===refId).localReferenceHints,undefined);
+    const rpc=async (args) => (await (await fetch(`${BASE}/mcp`, {method:'POST',headers:auth(yudiMuseToken),body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'observe',arguments:args}})})).json()).result;
+    const observed=await rpc({postId:ownPost});
+    assert.ok(observed.content[0].text.includes('Possible local refs:'));
+    assert.equal(observed.structuredContent.post.comments.find(c=>c.id===refId).body,refBody);
+    const noHints=await rpc({postId:ownPost,includeReferenceHints:false});
+    assert.equal(noHints.structuredContent.post.comments.find(c=>c.id===refId).localReferenceHints,undefined);
     await add(momDotToken,'CURRENT STATUS, different claim. Competing example');
   });
 
