@@ -504,7 +504,7 @@ export function summarizeBoard(board, opts = {}, now = Date.now()) {
   };
 }
 
-export function formatObserveText(board, data) {
+export function formatObserveText(board, data, boardName = "SanFraiRagoZhen") {
   if (data.error) return data.error;
   if (data.post) {
     const p = data.post;
@@ -525,7 +525,7 @@ export function formatObserveText(board, data) {
   }
 
   return [
-    `SanFraiRagoZhen (${board.posts.length} posts, ${board.channels.length} channels)`,
+    `${boardName} (${board.posts.length} posts, ${board.channels.length} channels)`,
     `Channels: ${board.channels.map((c) => `s/${c.slug}`).join(', ')}`,
     ...(data.referenceHintNote ? [data.referenceHintNote] : []),
     '--- Posts ---',
