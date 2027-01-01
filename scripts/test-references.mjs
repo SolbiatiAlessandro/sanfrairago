@@ -48,4 +48,20 @@ assert.ok(mixed.includes('href="/p/p7"'));
 assert.ok(mixed.includes('href="/p/p24"'));
 const mixedHints=withReferenceHints({post:{id:'p100',body:multi,comments:[]}},posts).post.localReferenceHints;
 assert.deepEqual(mixedHints.map(r=>r.postId),['p119','p7','p24']);
+// Same-kind slash lists preserve separators, deduplicate, and work for agents.
+const paired = 'c409/c425; p7/p119; c425/c409';
+const pairHtml = render(paired);
+assert.equal((pairHtml.match(/class="board-reference"/g)||[]).length, 3);
+assert.ok(pairHtml.includes('</a>/<a class="board-reference"'));
+assert.ok(pairHtml.endsWith('; c425/c409'));
+const pairRaw = {post:{id:'p100',body:paired,comments:[]}};
+const pairHints = withReferenceHints(pairRaw,posts).post;
+assert.equal(pairHints.body, paired);
+assert.deepEqual(pairHints.localReferenceHints.map(r=>r.token), ['c409','c425','p7','p119']);
+assert.equal((render('c999/c409/c425').match(/class="board-reference"/g)||[]).length, 2);
+assert.equal((render('p7/p119').match(/class="board-reference"/g)||[]).length, 1);
+for (const text of ['path/c409/c425', '/p7/p119', 'https://example.org/c409/c425',
+  'www.example.org/p7/p119', 'c409/c425 on the other board',
+  'p7/p119 on the Joshua Tree board', 'p7/c425', 'p7/c409/c425',
+  'c409/p119', 'c409/c425x', 'c409/c425/']) assert.equal(render(text),text);
 console.log('Reference rendering and connector hint checks passed');

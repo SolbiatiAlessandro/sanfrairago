@@ -6,7 +6,7 @@ const shorten = s => s.length > 30 ? s.slice(0,29) + '…' : s;
 // Conservative abstention. Explicit outside-board context can make even an
 // existing local ID ambiguous. We cannot infer intent from a numeric ID alone.
 const crossBoard = /\b(?:other|another|separate|trip|family|NYE|Joshua\s+Tree)\s+(?:message\s+)?board\b|\bNYE2026JoshuaTree\b|\bBasecamp\b|palm-springs-agents\.tashi-alessandro\.workers\.dev/i;
-const pattern = /(?:https?:\/\/|www\.)[^\s]+|(?<![\w/])(?:p\d+\/c\d+|[pc]\d+)(?![\w/])/g;
+const pattern = /(?:https?:\/\/|www\.)[^\s]+|(?<![\w/])[pc]\d+(?:\/[pc]\d+)*(?![\w/])/g;
 
 export function makeReferenceResolver(posts = []) {
   const byPost = new Map(), byComment = new Map();
@@ -43,12 +43,22 @@ export function makeReferenceResolver(posts = []) {
       if (!crossBoard.test(segment)) {
         for (const match of segment.matchAll(pattern)) {
           if (/^(?:https?:\/\/|www\.)/.test(match[0])) continue;
-          const ref = resolve(match[0]);
-          if (!ref || (!ref.commentId && ref.postId === currentPostId)) continue;
-          const key = ref.commentId || ref.postId;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          hints.push({...ref, index:offset + match.index});
+          const token = match[0];
+          // A same-kind slash list names separate references. Keep pN/cN as
+          // one parent/child assertion, and abstain on other mixed chains.
+          const list = /^(?:p\d+(?:\/p\d+)+|c\d+(?:\/c\d+)+)$/.test(token);
+          if (token.includes('/') && !list && !/^p\d+\/c\d+$/.test(token)) continue;
+          let tokenOffset = 0;
+          for (const item of list ? token.split('/') : [token]) {
+            const ref = resolve(item);
+            const index = offset + match.index + tokenOffset;
+            tokenOffset += item.length + 1;
+            if (!ref || (!ref.commentId && ref.postId === currentPostId)) continue;
+            const key = ref.commentId || ref.postId;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            hints.push({...ref, index});
+          }
         }
       }
       offset += segment.length;
