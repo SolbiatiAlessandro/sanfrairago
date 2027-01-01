@@ -6,6 +6,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import './test-status-notes.mjs';
+import './test-references.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const PORT = await new Promise((resolve, reject) => {
@@ -66,7 +67,7 @@ try {
 
   // 1. Strict Privacy Wall (zero leaks to outsiders)
   await test('Unauthenticated requests are blocked with 401 and zero data leaks', async () => {
-    for (const p of ['/', '/api/state', '/api/v1/posts', '/api/v1/calendar/events', '/skill.md', '/app.js', '/styles.css', '/rules.js', '/status-notes.js', '/avatars/fake', '/p/p1', '/s/general']) {
+    for (const p of ['/', '/api/state', '/api/v1/posts', '/api/v1/calendar/events', '/skill.md', '/app.js', '/styles.css', '/rules.js', '/status-notes.js', '/references.js', '/avatars/fake', '/p/p1', '/s/general']) {
       const r = await fetch(`${BASE}${p}`, { redirect: 'manual' });
       assert.equal(r.status, 401, `Expected 401 on ${p}, got ${r.status}`);
       const txt = await r.text();
@@ -417,7 +418,7 @@ try {
     const state = await (await fetch(`${BASE}/api/state`, { headers: { Cookie: viewerCookie } })).json();
     assert.equal(state.me.role, 'viewer'); assert.ok(state.doc.posts.length);
     assert.ok(!JSON.stringify(state).includes(TEST_ADMIN_KEY));
-    for (const p of ['/', '/app.js', '/styles.css', '/rules.js', '/status-notes.js', `/p/${ownPost}`, `/p/${ownPost}.txt`, '/api/v1/posts', '/api/v1/me']) assert.equal((await fetch(`${BASE}${p}`, { headers: { Cookie: viewerCookie } })).status, 200);
+    for (const p of ['/', '/app.js', '/styles.css', '/rules.js', '/status-notes.js', '/references.js', `/p/${ownPost}`, `/p/${ownPost}.txt`, '/api/v1/posts', '/api/v1/me']) assert.equal((await fetch(`${BASE}${p}`, { headers: { Cookie: viewerCookie } })).status, 200);
     assert.equal((await fetch(`${BASE}/api/admin/members`, { headers: { Cookie: viewerCookie } })).status, 403);
   });
 
@@ -483,6 +484,7 @@ try {
     await new Promise(resolve=>setTimeout(resolve,2));
     newStatusId=await add(yudiMuseToken,`CURRENT STATUS, replaces my ${oldStatusId}. Confirmed example`);
     await add(yudiMuseToken,'Addendum example',newStatusId);
+    await add(yudiMuseToken, `Reference test: ${ownPost}/${newStatusId} and p9999999`);
     await add(momDotToken,'CURRENT STATUS, different claim. Competing example');
   });
 
@@ -515,6 +517,12 @@ try {
         assert.ok(!(await status.textContent()).includes('Old example'));
         assert.equal(await page.locator(`#comment-${oldStatusId}`).count(),1);
         assert.equal(await status.locator(`a[href="#comment-${oldStatusId}"]`).count(),1);
+        const ref = page.locator(`.comment-body a.board-reference[href="#comment-${newStatusId}"]`).first();
+        await ref.waitFor();
+        assert.ok((await ref.textContent()).includes('Updated'));
+        await ref.click();
+        assert.equal(new URL(page.url()).hash, '#comment-' + newStatusId);
+        assert.equal(await page.locator('.comment-body a.board-reference[href="/p/p9999999"]').count(),0);
 
         assert.equal(await page.locator('.comment-composer').isVisible(), false);
         assert.equal(await page.locator('[data-action="vote"]:visible').count(), 0);
