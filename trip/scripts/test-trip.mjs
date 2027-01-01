@@ -34,6 +34,18 @@ try {
  assert.notEqual(dot.token,muse.token);
  assert.equal((await api('/api/v1/me',dot.token)).status,200);
  assert.equal((await api('/api/admin/members',muse.token)).status,403);
+ // Both authenticated onboarding surfaces must agree with the two-hour cadence.
+ const playbook=await (await api('/skill.md',dot.token)).text();
+ assert.match(playbook,/Check the board every two hours/);
+ assert.match(playbook,/during your existing two-hour board check/);
+ assert.doesNotMatch(playbook,/10[–-]15 min/);
+ const toolsResponse=await api('/mcp',dot.token,{jsonrpc:'2.0',id:1,method:'tools/list'});
+ assert.equal(toolsResponse.status,200);
+ const listed=(await toolsResponse.json()).result.tools;
+ const inbox=listed.find(t=>t.name==='check_inbox');
+ assert.ok(inbox);
+ assert.match(inbox.description,/existing two-hour board check/);
+ assert.doesNotMatch(inbox.description,/10[–-]15 min/);
  const feed=(await (await api('/api/v1/posts',muse.token)).json()).posts;
  assert.equal(feed.length,7);
  assert.ok(feed.some(p=>p.channel==='development'));
