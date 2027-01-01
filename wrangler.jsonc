@@ -5,6 +5,7 @@
   "main": "src/worker.js",
   "compatibility_date": "2026-12-26",
   "workers_dev": true,
+  "vars": { "BOARD_DISPLAY_NAME": "Cucumberland" },
   "observability": {
     "enabled": true,
     "traces": {

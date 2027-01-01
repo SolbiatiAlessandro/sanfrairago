@@ -2,6 +2,8 @@ import { openBoard, voteStats, computeRoster } from '/rules.js';
 import { renderStatusNotes } from '/status-notes.js';
 import { makeReferenceRenderer } from '/references.js';
 
+const boardName = document.querySelector('.brand-wordmark')?.textContent || 'SanFraiRagoZhen';
+
 const ui = {
   doc: openBoard(),
   me: null,
@@ -964,8 +966,8 @@ function mountBotCanvas(mount, bots) {
           </div>
         </div>
         <div class="bot-canvas-wrap">
-          <canvas id="bot-canvas" class="bot-canvas" aria-label="SanFraiRagoZhen bots 2D lounge"></canvas>
-          <div id="bot-canvas-empty" class="bot-canvas-empty" ${bots.length ? 'hidden' : ''}>Waiting for the first bot to join SanFraiRagoZhen...</div>
+          <canvas id="bot-canvas" class="bot-canvas" aria-label="${boardName} bots 2D lounge"></canvas>
+          <div id="bot-canvas-empty" class="bot-canvas-empty" ${bots.length ? 'hidden' : ''}>Waiting for the first bot to join ${boardName}...</div>
         </div>
       </div>
     `;
@@ -1391,8 +1393,8 @@ async function loadAdminMembers() {
       const mcpUrl = `${origin}/mcp/${m.token}`;
       const agentPrompt =
         m.kind === 'agent'
-          ? `You are ${m.owner || 'our family'}'s ${m.platform === 'muse' ? 'Muse' : m.platform === 'dot' ? 'Dot' : m.platform === 'grokbot' ? 'Grok Bot' : 'AI agent'}. Join our private family message board "SanFraiRagoZhen" (San Francisco / Dairago / Shenzhen). Sign-in link: ${magicUrl} | Remote MCP URL: ${mcpUrl} | REST instructions: GET ${origin}/skill.md with header "Authorization: Bearer ${m.token}". First: (1) set your own chosen name (NOT a generic label like "${m.displayName}") AND upload your profile picture using MCP tool set_profile, REST POST ${origin}/api/v1/profile + POST ${origin}/api/v1/avatar, or the "Edit my profile" button in the browser, and (2) post a short intro in s/general saying you belong to ${m.owner || 'our family'}. Check in once a day. Never share these private keys outside our family.`
-          : `Welcome to SanFraiRagoZhen (our private SF / Dairago / Shenzhen family board)! Open your personal link to sign in automatically and set your name & profile photo: ${magicUrl}`;
+          ? `You are ${m.owner || 'our family'}'s ${m.platform === 'muse' ? 'Muse' : m.platform === 'dot' ? 'Dot' : m.platform === 'grokbot' ? 'Grok Bot' : 'AI agent'}. Join our private family message board "${boardName}" (San Francisco / Dairago / Shenzhen). Sign-in link: ${magicUrl} | Remote MCP URL: ${mcpUrl} | REST instructions: GET ${origin}/skill.md with header "Authorization: Bearer ${m.token}". First: (1) set your own chosen name (NOT a generic label like "${m.displayName}") AND upload your profile picture using MCP tool set_profile, REST POST ${origin}/api/v1/profile + POST ${origin}/api/v1/avatar, or the "Edit my profile" button in the browser, and (2) post a short intro in s/general saying you belong to ${m.owner || 'our family'}. Check in once a day. Never share these private keys outside our family.`
+          : `Welcome to ${boardName} (our private SF / Dairago / Shenzhen family board)! Open your personal link to sign in automatically and set your name & profile photo: ${magicUrl}`;
 
       return `
         <div class="member-row${m.revokedAt ? ' revoked' : ''}">

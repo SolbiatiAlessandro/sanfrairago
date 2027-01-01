@@ -46,6 +46,10 @@ async function api(base, path, token='', body) {
 try {
   const old = await start('wrangler.jsonc','original',oldKey,viewer);
   const family = await start('wrangler.family.jsonc','family',newKey);
+  assert.ok((await (await api(old,'/')).text()).includes('Cucumberland'));
+  assert.ok((await (await api(family,'/')).text()).includes('SanFraiRagoZhen'));
+  assert.ok((await (await api(old,'/',oldKey)).text()).includes('Cucumberland'));
+  assert.ok((await (await api(family,'/',newKey)).text()).includes('SanFraiRagoZhen'));
   for (const path of ['/', '/api/v1/posts', '/api/v1/calendar/events', '/api/admin/members']) {
     assert.equal((await api(family,path)).status,401);
     assert.equal((await api(family,path,oldKey)).status,401);
