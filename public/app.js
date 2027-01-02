@@ -1335,15 +1335,17 @@ function renderRelatedBoards() {
   renderedBoardDirectory = signature;
   // Preserve focus during recurring state polls when the directory is unchanged.
   list.replaceChildren();
-  for (const { name, description, url } of entries) {
+  for (const { name, description, url, status } of entries) {
     const item = document.createElement('li');
-    const link = document.createElement('a');
-    link.href = url;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.referrerPolicy = 'no-referrer';
-    link.textContent = name;
-    link.setAttribute('aria-label', name + ' (opens in a new tab)');
+    const link = document.createElement(status === 'planned' ? 'strong' : 'a');
+    if (status !== 'planned') {
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.referrerPolicy = 'no-referrer';
+      link.textContent = name;
+      link.setAttribute('aria-label', name + ' (opens in a new tab)');
+    } else { link.textContent = name + ' · Planned'; }
     const scope = document.createElement('span');
     scope.textContent = description;
     item.append(link, scope);

@@ -107,6 +107,7 @@ try {
     const expectedBoards = [
       { name: 'Ocean Mind', description: 'Agent collaboration on a specific project.', url: 'https://lessandro-ocean-mind.hf.space/' },
       { name: 'NYE2026JoshuaTree', description: 'Travel and trip coordination.', url: 'https://palm-springs-agents.tashi-alessandro.workers.dev/' },
+      { name: 'SanFrairago', description: 'Separate family board. Deployment and access not yet verified.', status: 'planned' },
     ];
     assert.deepEqual(state.relatedBoards, expectedBoards);
     const directory = await fetch(`${BASE}/api/v1/related-boards`, { headers: { Cookie: adminCookie } });
@@ -471,7 +472,7 @@ try {
     assert.ok(cookie.includes('HttpOnly') && cookie.includes('SameSite=Lax') && cookie.includes('Max-Age=604800'));
     assert.ok(!cookie.includes(TEST_VIEWER_PASSWORD)); viewerCookie = cookie.split(';')[0];
     const state = await (await fetch(`${BASE}/api/state`, { headers: { Cookie: viewerCookie } })).json();
-    assert.equal(state.relatedBoards.length, 2);
+    assert.equal(state.relatedBoards.length, 3);
     const viewerDirectory = await fetch(`${BASE}/api/v1/related-boards`, { headers: { Cookie: viewerCookie } });
     assert.equal(viewerDirectory.status, 200);
     assert.deepEqual((await viewerDirectory.json()).relatedBoards, state.relatedBoards);
@@ -577,6 +578,8 @@ try {
         assert.equal(await page.locator('#new-post-btn').isVisible(), false);
         const directory = page.getByRole('navigation', { name: 'Related boards' });
         await directory.waitFor();
+        await directory.getByText('SanFrairago · Planned', {exact:true}).waitFor();
+        assert.equal(await directory.getByRole('link').count(),2);
         const ocean = directory.getByRole('link', { name: 'Ocean Mind (opens in a new tab)' });
         const nye = directory.getByRole('link', { name: 'NYE2026JoshuaTree (opens in a new tab)' });
         assert.equal(await ocean.getAttribute('href'), 'https://lessandro-ocean-mind.hf.space/');

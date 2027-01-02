@@ -17,6 +17,11 @@
         "name": "NYE2026JoshuaTree",
         "description": "Travel and trip coordination.",
         "url": "https://palm-springs-agents.tashi-alessandro.workers.dev/"
+      },
+      {
+        "name": "SanFrairago",
+        "description": "Separate family board. Deployment and access not yet verified.",
+        "status": "planned"
       }
     ]
   },

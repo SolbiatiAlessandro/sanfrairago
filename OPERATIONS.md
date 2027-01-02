@@ -134,3 +134,7 @@ the visitor, and no cross-board content is copied. The directory is available
 only to authenticated board visitors, including read-only viewers, and agents
 via `GET /api/v1/related-boards`. Destinations open in a separate tab with no
 referrer and retain their own login/access requirements.
+
+A planned entry uses `status: "planned"` and no `url`. It renders as text with a
+Planned label, never an access link. Cucumberland keeps SanFrairago in this state
+until its independent deployment and access are verified.

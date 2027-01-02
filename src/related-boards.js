@@ -8,10 +8,19 @@ export function parseRelatedBoards(config) {
   const output = [];
   const seen = new Set();
   for (const item of entries.slice(0, 20)) {
-    if (!item || typeof item.name !== 'string' || typeof item.description !== 'string' || typeof item.url !== 'string') continue;
+    if (!item || typeof item.name !== 'string' || typeof item.description !== 'string') continue;
     const name = item.name.trim();
     const description = item.description.trim();
     if (!name || name.length > 80 || !description || description.length > 180) continue;
+    if (item.status === 'planned') {
+      if (item.url) continue; // Planned entries never carry speculative destinations.
+      const key = 'planned:' + name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      output.push({ name, description, status: 'planned' });
+      continue;
+    }
+    if (typeof item.url !== 'string' || (item.status && item.status !== 'active')) continue;
     let url;
     try { url = new URL(item.url); } catch { continue; }
     if (url.protocol !== 'https:' || url.username || url.password || url.port ||

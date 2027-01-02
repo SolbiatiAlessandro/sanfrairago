@@ -57,7 +57,7 @@ try {
   assert.equal((await api(old,'/api/v1/me',newKey)).status,401);
   const originalDirectory = await (await api(old,'/api/v1/related-boards',oldKey)).json();
   const familyDirectory = await (await api(family,'/api/v1/related-boards',newKey)).json();
-  assert.equal(originalDirectory.relatedBoards.length,2);
+  assert.equal(originalDirectory.relatedBoards.length,3);
   assert.deepEqual(familyDirectory.relatedBoards,[]);
   assert.deepEqual((await (await api(family,'/api/state',newKey)).json()).relatedBoards,[]);
   assert.equal((await api(family,'/api/v1/related-boards',oldKey)).status,401);
