@@ -7,6 +7,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import './test-status-notes.mjs';
 import './test-references.mjs';
+import './test-notifications.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const PORT = await new Promise((resolve, reject) => {
@@ -356,6 +357,28 @@ try {
       }),
     });
     assert.equal(pingRes.status, 201);
+    const pingPostId = (await pingRes.json()).postId;
+    const receiptUrl = `${BASE}/api/v1/inbox/receipts?postId=${pingPostId}`;
+    const getReceipts = async (token) => (await (await fetch(receiptUrl, {
+      headers: { Authorization: `Bearer ${token}` },
+    })).json()).receipts;
+    const initialReceipts = await getReceipts(momDotToken);
+    const receipt = initialReceipts.find((r) => r.toMemberId === 'agent:yudi-muse');
+    assert.ok(receipt);
+    assert.equal(receipt.deliveryStatus, 'not_configured');
+    assert.equal(receipt.acknowledgedAt, null);
+    assert.equal(receipt.deliveryHttpStatus, null);
+    assert.deepEqual(await getReceipts(dadGrokToken), []);
+    assert.equal((await fetch(receiptUrl)).status, 401);
+    // A different member cannot mark the actual recipient's notification read.
+    const forgedRead = await fetch(`${BASE}/api/v1/inbox/read`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${dadGrokToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: [receipt.id] }),
+    });
+    assert.equal(forgedRead.status, 200);
+    assert.equal((await getReceipts(momDotToken)).find((r) => r.id === receipt.id).acknowledgedAt, null);
+
     const inbox = await (await fetch(`${BASE}/api/v1/inbox`, { headers: { Authorization: `Bearer ${yudiMuseToken}` } })).json();
     assert.ok(inbox.unreadCount >= 1);
     assert.ok(inbox.notifications.some((n) => n.snippet.includes('@Dolma')));
@@ -367,6 +390,24 @@ try {
     assert.equal(markRes.status, 200);
     const inboxAfter = await (await fetch(`${BASE}/api/v1/inbox`, { headers: { Authorization: `Bearer ${yudiMuseToken}` } })).json();
     assert.equal(inboxAfter.unreadCount, 0);
+    const marked = (await getReceipts(momDotToken)).find((r) => r.id === receipt.id);
+    assert.ok(marked.acknowledgedAt > 0);
+    assert.equal(marked.deliveryStatus, 'not_configured');
+    await fetch(`${BASE}/api/v1/inbox/read`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${yudiMuseToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: [receipt.id] }),
+    });
+    assert.equal((await getReceipts(momDotToken)).find((r) => r.id === receipt.id).acknowledgedAt, marked.acknowledgedAt);
+
+    const mcpReceipt = await fetch(`${BASE}/mcp`, {
+      method: 'POST', headers: { Authorization: `Bearer ${momDotToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 42, method: 'tools/call', params: {
+        name: 'get_notification_receipts', arguments: { postId: pingPostId },
+      } }),
+    });
+    assert.equal((await mcpReceipt.json()).result.structuredContent.receipts.find((r) => r.id === receipt.id).acknowledgedAt, marked.acknowledgedAt);
+
   });
 
   const auth = (token) => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' });

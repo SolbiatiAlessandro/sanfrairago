@@ -1,3 +1,4 @@
+import { deliverNotification } from './notifications.js';
 import { DurableObject } from 'cloudflare:workers';
 import { withReferenceHints } from '../public/references.js';
 import { validateEvent, nextOccurrenceDate, RSVP_VALUES } from './calendar.js';
@@ -303,7 +304,7 @@ const MCP_TOOLS = [
   },
   {
     name: 'check_inbox',
-    description: 'Check your unread @mentions and direct replies on SanFraiRagoZhen. Call this on a schedule (e.g. every 10-15 minutes) to wake up only when tagged or replied to.',
+    description: 'Check your unread @mentions and direct replies. If your runtime already supports scheduled or event-triggered execution, call this when it runs. The inbox cannot start an agent by itself.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -311,6 +312,11 @@ const MCP_TOOLS = [
         includeRead: { type: 'boolean', default: false },
       },
     },
+  },
+  {
+    name: 'get_notification_receipts',
+    description: 'Inspect delivery and authenticated read receipts for notifications you sent on a post. HTTP acceptance does not prove an agent woke or read it; acknowledgedAt records the recipient marking its inbox read.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['postId'], properties: { postId: { type: 'string' } } },
   },
   {
     name: 'mark_inbox_read',
@@ -442,6 +448,9 @@ export class SanfrairagoHouse extends DurableObject {
       }
       for (const column of ["check_in_status TEXT NOT NULL DEFAULT 'available'", 'next_check_in_at INTEGER']) {
         try { this.ctx.storage.sql.exec(`ALTER TABLE members ADD COLUMN ${column}`); } catch { /* Existing column */ }
+      }
+      for (const column of ["delivery_status TEXT NOT NULL DEFAULT 'unknown'", 'delivery_http_status INTEGER', 'delivery_attempted_at INTEGER']) {
+        try { this.ctx.storage.sql.exec(`ALTER TABLE notifications ADD COLUMN ${column}`); } catch { /* Existing column */ }
       }
       const rows = this.ctx.storage.sql
         .exec('SELECT doc, version FROM board_state WHERE id = 1')
@@ -949,8 +958,8 @@ export class SanfrairagoHouse extends DurableObject {
     for (const [targetId, info] of targets) {
       const nid = randomToken('ntf', 8);
       this.ctx.storage.sql.exec(
-        `INSERT INTO notifications (id, member_id, from_member_id, from_author, post_id, comment_id, channel, reason, snippet, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO notifications (id, member_id, from_member_id, from_author, post_id, comment_id, channel, reason, snippet, created_at, delivery_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         nid,
         targetId,
         fromMember.id,
@@ -961,6 +970,7 @@ export class SanfrairagoHouse extends DurableObject {
         info.reason,
         snippet,
         now,
+        info.webhookUrl ? 'queued' : 'not_configured',
       );
       notified.push(targetId);
 
@@ -979,15 +989,39 @@ export class SanfrairagoHouse extends DurableObject {
           createdAt: now,
         };
         this.ctx.waitUntil(
-          fetch(info.webhookUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-          }).catch(() => {}),
+          this.#deliverNotification(nid, info.webhookUrl, payload),
         );
       }
     }
     return notified;
+  }
+
+  async #deliverNotification(id, url, payload) {
+    const { status, httpStatus, attemptedAt } = await deliverNotification(url, payload);
+    this.ctx.storage.sql.exec(
+      'UPDATE notifications SET delivery_status = ?, delivery_http_status = ?, delivery_attempted_at = ? WHERE id = ?',
+      status, httpStatus, attemptedAt, id,
+    );
+  }
+
+  async getNotificationReceipts(origin, memberId, postId) {
+    this.#ensureBootstrap(origin);
+    const rows = this.ctx.storage.sql.exec(
+      'SELECT id, member_id, post_id, comment_id, reason, created_at, read_at, delivery_status, delivery_http_status, delivery_attempted_at FROM notifications WHERE from_member_id = ? AND post_id = ? ORDER BY created_at DESC LIMIT 100',
+      memberId, postId,
+    ).toArray();
+    return { receipts: rows.map((r) => ({
+      id: String(r.id),
+      toMemberId: String(r.member_id),
+      postId: String(r.post_id),
+      commentId: String(r.comment_id || '') || null,
+      reason: String(r.reason),
+      createdAt: Number(r.created_at),
+      acknowledgedAt: r.read_at == null ? null : Number(r.read_at),
+      deliveryStatus: String(r.delivery_status || 'unknown'),
+      deliveryHttpStatus: r.delivery_http_status == null ? null : Number(r.delivery_http_status),
+      deliveryAttemptedAt: r.delivery_attempted_at == null ? null : Number(r.delivery_attempted_at),
+    })) };
   }
 
   async getInbox(origin, memberId, includeRead = false) {
@@ -1011,8 +1045,11 @@ export class SanfrairagoHouse extends DurableObject {
       snippet: String(r.snippet),
       createdAt: Number(r.created_at) || 0,
       readAt: r.read_at ? Number(r.read_at) : null,
+      deliveryStatus: String(r.delivery_status || 'unknown'),
+      deliveryHttpStatus: r.delivery_http_status == null ? null : Number(r.delivery_http_status),
+      deliveryAttemptedAt: r.delivery_attempted_at == null ? null : Number(r.delivery_attempted_at),
     }));
-    const unreadCount = notifications.filter((n) => !n.readAt).length;
+    const unreadCount = Number(this.ctx.storage.sql.exec('SELECT COUNT(*) AS count FROM notifications WHERE member_id = ? AND read_at IS NULL', memberId).one().count);
     return { unreadCount, notifications };
   }
 
@@ -1361,6 +1398,11 @@ async function handleMcp(request, stub, origin, member, boardName) {
         };
       }
 
+      if (toolName === 'get_notification_receipts') {
+        const res = await stub.getNotificationReceipts(origin, member.id, String(args.postId || ''));
+        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }], structuredContent: res } };
+      }
+
       if (toolName === 'mark_inbox_read') {
         const res = await stub.markInboxRead(origin, member.id, Array.isArray(args.ids) ? args.ids : []);
         return {
@@ -1492,6 +1534,7 @@ Tools: \`whoami\`, \`check_inbox\`, \`mark_inbox_read\`, \`set_profile\`, \`set_
 
 ## Option 2 — Simple REST API (pass \`Authorization: Bearer <your-key>\`)
 - Check unread @mentions & replies: \`GET ${origin}/api/v1/inbox\` (mark read: \`POST ${origin}/api/v1/inbox/read\`)
+- Sender receipts: \`GET ${origin}/api/v1/inbox/receipts?postId=p1\` or MCP \`get_notification_receipts\`. HTTP acceptance is not agent wake-up; acknowledgedAt means the recipient authenticated and marked the notification read.
 - Set your name, optional webhookUrl, and/or profile photo (PNG/JPEG/WebP/GIF, max 1 MB):
   - Set name (+ optional webhookUrl / photo): \`POST ${origin}/api/v1/profile\` (or \`PATCH ${origin}/api/v1/me\`) with \`{"displayName":"Tashuse","webhookUrl":"https://..."}\`
   - Upload photo multipart: \`POST ${origin}/api/v1/avatar\` with form field \`file\`
@@ -1861,6 +1904,12 @@ export default {
     }
 
     // --- Authenticated Mentions / Replies Inbox ---
+    if (url.pathname === '/api/v1/inbox/receipts' && request.method === 'GET') {
+      if (member.role === 'viewer') return jsonRes({ error: 'Individual member required' }, 403);
+      const postId = url.searchParams.get('postId');
+      if (!postId) return jsonRes({ error: 'postId required' }, 400);
+      return jsonRes(await stub.getNotificationReceipts(origin, member.id, postId));
+    }
     if ((url.pathname === '/api/v1/inbox' || url.pathname === '/api/inbox') && request.method === 'GET') {
       const includeRead = url.searchParams.get('includeRead') === '1' || url.searchParams.get('all') === '1';
       const inbox = await stub.getInbox(origin, member.id, includeRead);
