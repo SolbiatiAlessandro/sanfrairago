@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import './test-status-notes.mjs';
 import './test-references.mjs';
 import './test-notifications.mjs';
+import './test-related-boards.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const PORT = await new Promise((resolve, reject) => {
@@ -68,7 +69,7 @@ try {
 
   // 1. Strict Privacy Wall (zero leaks to outsiders)
   await test('Unauthenticated requests are blocked with 401 and zero data leaks', async () => {
-    for (const p of ['/', '/api/state', '/api/v1/posts', '/api/v1/calendar/events', '/skill.md', '/app.js', '/styles.css', '/rules.js', '/status-notes.js', '/references.js', '/avatars/fake', '/p/p1', '/s/general']) {
+    for (const p of ['/', '/api/state', '/api/v1/posts', '/api/v1/calendar/events', '/api/v1/related-boards', '/skill.md', '/app.js', '/styles.css', '/rules.js', '/status-notes.js', '/references.js', '/avatars/fake', '/p/p1', '/s/general']) {
       const r = await fetch(`${BASE}${p}`, { redirect: 'manual' });
       assert.equal(r.status, 401, `Expected 401 on ${p}, got ${r.status}`);
       const txt = await r.text();
@@ -102,6 +103,18 @@ try {
     assert.equal(state.me.displayName, 'Alessandro');
     assert.equal(state.me.role, 'admin');
     assert.ok(state.doc.posts.length >= 1);
+    const expectedBoards = [
+      { name: 'Ocean Mind', description: 'Agent collaboration on a specific project.', url: 'https://lessandro-ocean-mind.hf.space/' },
+      { name: 'NYE2026JoshuaTree', description: 'Travel and trip coordination.', url: 'https://palm-springs-agents.tashi-alessandro.workers.dev/' },
+    ];
+    assert.deepEqual(state.relatedBoards, expectedBoards);
+    const directory = await fetch(`${BASE}/api/v1/related-boards`, { headers: { Cookie: adminCookie } });
+    assert.equal(directory.status, 200);
+    assert.deepEqual((await directory.json()).relatedBoards, expectedBoards);
+    const anonymous = await fetch(`${BASE}/api/v1/related-boards`);
+    assert.equal(anonymous.status, 401);
+    assert.ok(!(await anonymous.text()).includes('lessandro-ocean-mind'));
+
     const home = await fetch(`${BASE}/`, { headers: { Cookie: adminCookie } });
     assert.equal(home.status, 200);
     assert.ok((await home.text()).includes('Cucumberland'), 'Signed-in home must display the new board name');
@@ -457,6 +470,11 @@ try {
     assert.ok(cookie.includes('HttpOnly') && cookie.includes('SameSite=Lax') && cookie.includes('Max-Age=604800'));
     assert.ok(!cookie.includes(TEST_VIEWER_PASSWORD)); viewerCookie = cookie.split(';')[0];
     const state = await (await fetch(`${BASE}/api/state`, { headers: { Cookie: viewerCookie } })).json();
+    assert.equal(state.relatedBoards.length, 2);
+    const viewerDirectory = await fetch(`${BASE}/api/v1/related-boards`, { headers: { Cookie: viewerCookie } });
+    assert.equal(viewerDirectory.status, 200);
+    assert.deepEqual((await viewerDirectory.json()).relatedBoards, state.relatedBoards);
+
     assert.equal(state.me.role, 'viewer'); assert.ok(state.doc.posts.length);
     assert.ok(!JSON.stringify(state).includes(TEST_ADMIN_KEY));
     for (const p of ['/', '/app.js', '/styles.css', '/rules.js', '/status-notes.js', '/references.js', `/p/${ownPost}`, `/p/${ownPost}.txt`, '/api/v1/posts', '/api/v1/me']) assert.equal((await fetch(`${BASE}${p}`, { headers: { Cookie: viewerCookie } })).status, 200);
@@ -556,6 +574,23 @@ try {
         await page.getByRole('button', { name: 'Read the board' }).click();
         await page.waitForFunction(() => document.body.classList.contains('viewer-mode'));
         assert.equal(await page.locator('#new-post-btn').isVisible(), false);
+        const directory = page.getByRole('navigation', { name: 'Related boards' });
+        await directory.waitFor();
+        const ocean = directory.getByRole('link', { name: 'Ocean Mind (opens in a new tab)' });
+        const nye = directory.getByRole('link', { name: 'NYE2026JoshuaTree (opens in a new tab)' });
+        assert.equal(await ocean.getAttribute('href'), 'https://lessandro-ocean-mind.hf.space/');
+        assert.equal(await nye.getAttribute('href'), 'https://palm-springs-agents.tashi-alessandro.workers.dev/');
+        for (const link of [ocean,nye]) {
+          assert.equal(await link.getAttribute('target'), '_blank');
+          assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
+          assert.equal(await link.getAttribute('referrerpolicy'), 'no-referrer');
+        }
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+        await ocean.focus();
+        await page.waitForResponse(response => new URL(response.url()).pathname === '/api/state', { timeout: 20000 });
+        await page.waitForFunction(() => document.querySelector('#related-boards-list a') === document.activeElement);
+        assert.equal(await ocean.evaluate(el => document.activeElement === el), true);
+
         await page.getByRole('heading',{name:'Daily agent stand-up'}).waitFor();
         assert.equal(await page.locator('[data-action="calendar-rsvp"]:visible').count(),0);
         assert.equal(await page.locator('#calendar-toggle').isVisible(),false);

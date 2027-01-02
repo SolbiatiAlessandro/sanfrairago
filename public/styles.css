@@ -700,3 +700,38 @@ img.avatar-sm {
 .reference-label { font-size: .9em; font-weight: 500; }
 .board-reference:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .comment-item { scroll-margin-top: 90px; }
+
+/* Independent board directory, scoped by authenticated deployment config. */
+.related-boards[hidden] { display: none; }
+.related-boards {
+  max-width: 1180px;
+  margin: 14px auto 0;
+  padding: 0 18px;
+}
+.related-boards h2 { font-size: 15px; margin: 0 0 3px; }
+.related-boards p { margin: 0 0 8px; font-size: 13px; }
+.related-boards ul {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+}
+.related-boards li {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(127, 127, 127, .4);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.related-boards li a {
+  display: inline-block;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-weight: 700;
+  padding: 4px 0;
+}
+.related-boards li a:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.related-boards li span { display: block; font-size: 12px; line-height: 1.4; margin-top: 2px; }

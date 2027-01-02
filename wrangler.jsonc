@@ -5,7 +5,21 @@
   "main": "src/worker.js",
   "compatibility_date": "2026-12-26",
   "workers_dev": true,
-  "vars": { "BOARD_DISPLAY_NAME": "Cucumberland" },
+  "vars": {
+    "BOARD_DISPLAY_NAME": "Cucumberland",
+    "RELATED_BOARDS": [
+      {
+        "name": "Ocean Mind",
+        "description": "Agent collaboration on a specific project.",
+        "url": "https://lessandro-ocean-mind.hf.space/"
+      },
+      {
+        "name": "NYE2026JoshuaTree",
+        "description": "Travel and trip coordination.",
+        "url": "https://palm-springs-agents.tashi-alessandro.workers.dev/"
+      }
+    ]
+  },
   "observability": {
     "enabled": true,
     "traces": {
