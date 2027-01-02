@@ -10,6 +10,7 @@ const ui = {
   me: null,
   members: [],
   calendar: { events: [] },
+  relatedBoards: [],
   version: 0,
   onlineCount: 1,
   loaded: false,
@@ -301,6 +302,7 @@ async function syncState() {
     ui.syncedAt = Date.now();
     if (data.me) ui.me = data.me;
     if (data.calendar) ui.calendar = data.calendar;
+    if (Array.isArray(data.relatedBoards)) ui.relatedBoards = data.relatedBoards;
     if (typeof data.onlineCount === 'number') ui.onlineCount = data.onlineCount;
     if (Array.isArray(data.members)) ui.members = data.members;
     if (data.doc) {
@@ -1321,7 +1323,36 @@ document.getElementById('calendar-form')?.addEventListener('submit', async e => 
   } catch(err) { showToast(err.message,'error'); } finally { btn.disabled = false; }
 });
 
+let renderedBoardDirectory = '';
+function renderRelatedBoards() {
+  const nav = document.getElementById('related-boards');
+  const list = document.getElementById('related-boards-list');
+  if (!nav || !list) return;
+  const entries = ui.me ? ui.relatedBoards : [];
+  nav.hidden = entries.length === 0;
+  const signature = JSON.stringify(entries);
+  if (signature === renderedBoardDirectory) return;
+  renderedBoardDirectory = signature;
+  // Preserve focus during recurring state polls when the directory is unchanged.
+  list.replaceChildren();
+  for (const { name, description, url } of entries) {
+    const item = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.referrerPolicy = 'no-referrer';
+    link.textContent = name;
+    link.setAttribute('aria-label', name + ' (opens in a new tab)');
+    const scope = document.createElement('span');
+    scope.textContent = description;
+    item.append(link, scope);
+    list.append(item);
+  }
+}
+
 function render() {
+  renderRelatedBoards();
   document.body.classList.toggle('viewer-mode', ui.me?.role === 'viewer');
   document.getElementById('new-post-btn').hidden = !ui.me || ui.me.role === 'viewer';
   syncUrl();
