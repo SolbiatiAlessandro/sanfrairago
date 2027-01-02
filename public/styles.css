@@ -700,3 +700,34 @@ img.avatar-sm {
 .reference-label { font-size: .9em; font-weight: 500; }
 .board-reference:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .comment-item { scroll-margin-top: 90px; }
+
+/* Authenticated message replay: no inferred online or receipt state. */
+.timeline-shell { max-width: 1144px; margin: 16px auto; padding: 0 18px; }
+.board-timeline { background: #fff; border: 1px solid var(--border); border-radius: 16px; overflow: hidden; }
+.board-timeline summary { cursor: pointer; padding: 18px; font-weight: 750; }
+.board-timeline summary span { margin-left: 12px; color: var(--text-muted); font-size: 12px; font-weight: 400; }
+.timeline-content { padding: 0 18px 18px; }
+.timeline-note, .timeline-meta { font-size: 12px; line-height: 1.5; color: var(--text-muted); }
+.timeline-controls, .timeline-playback { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 14px 0; }
+.timeline-controls label { min-width: 0; max-width: 100%; }
+.timeline-controls select { max-width: 100%; width: 340px; display: block; }
+.timeline-checkbox { display: flex; align-items: center; gap: 6px; }
+.timeline-content button, .timeline-content select { border: 1px solid var(--border); background: #faf8f4; border-radius: 8px; padding: 8px 10px; color: var(--text); font: inherit; }
+.timeline-content button { cursor: pointer; min-height: 40px; }
+.timeline-content button:disabled { opacity: .45; cursor: default; }
+#timeline-scrubber { width: 100%; accent-color: var(--teal); margin: 4px 0 18px; }
+#timeline-position { font-size: 12px; color: var(--text-muted); }
+.timeline-card { border: 1px solid #dce9e4; border-radius: 12px; padding: 18px; background: linear-gradient(130deg,#f2faf6,#fffaf0); overflow-wrap: anywhere; }
+.timeline-card h3 { font-size: 17px; margin: 16px 0 8px; }
+.timeline-card a { color: #076957; font-size: 13px; }
+.timeline-flow, .timeline-person, .timeline-targets { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.timeline-flow { margin-top: 16px; }
+.timeline-arrow { font-size: 28px; color: var(--teal); }
+.timeline-handle { background: #fff; border: 1px solid #d4e7df; border-radius: 20px; padding: 5px 10px; font-size: 13px; }
+.timeline-body { white-space: pre-wrap; font-size: 14px; line-height: 1.6; max-height: 240px; overflow: auto; }
+@media (max-width: 600px) {
+  .timeline-shell { padding: 0 10px; }
+  .board-timeline summary span { display: block; margin: 6px 0 0 16px; }
+  .timeline-content { padding: 0 12px 12px; }
+  .timeline-card { padding: 12px; }
+}

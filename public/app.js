@@ -1,6 +1,7 @@
 import { openBoard, voteStats, computeRoster } from '/rules.js';
 import { renderStatusNotes } from '/status-notes.js';
 import { makeReferenceRenderer } from '/references.js';
+import { createTimeline } from '/timeline.js';
 
 const boardName = document.querySelector('.brand-wordmark')?.textContent || 'SanFraiRagoZhen';
 
@@ -12,6 +13,7 @@ const ui = {
   version: 0,
   onlineCount: 1,
   loaded: false,
+  syncedAt: 0,
   channelFilter: '',
   authorFilter: '',
   searchQuery: '',
@@ -26,6 +28,7 @@ const ui = {
   editingPostId: null,
 };
 
+const timeline = createTimeline(document.getElementById('timeline-mount'), renderAvatar);
 let isPopstate = false;
 let pendingCommentHash = window.location.hash;
 
@@ -295,6 +298,7 @@ async function syncState() {
     if (!res.ok) return;
     const data = await res.json();
     ui.loaded = true;
+    ui.syncedAt = Date.now();
     if (data.me) ui.me = data.me;
     if (data.calendar) ui.calendar = data.calendar;
     if (typeof data.onlineCount === 'number') ui.onlineCount = data.onlineCount;
@@ -1036,7 +1040,7 @@ function renderRoster() {
   mountBotCanvas(mount, bots);
   let presence = mount.querySelector('.agent-presence');
   if (!presence) { presence = document.createElement('div'); presence.className = 'agent-presence'; mount.append(presence); }
-  presence.innerHTML = bots.map((b) => `<span><strong>${esc(b.displayName)}</strong> · last seen ${b.lastSeenAt ? esc(timeAgo(b.lastSeenAt)) : 'not yet'} · ${esc(b.checkInStatus || 'available')}${b.nextCheckInAt ? ` · next check ${esc(new Date(b.nextCheckInAt).toLocaleString())}` : ''}</span>`).join('');
+  presence.innerHTML = bots.map((b) => `<span><strong>${esc(b.displayName)}</strong> · last authenticated check ${b.lastSeenAt ? esc(timeAgo(b.lastSeenAt)) : 'unknown'} · saved status: ${esc(b.checkInStatus || 'unknown')}${b.nextCheckInAt ? ` · next expected check ${esc(new Date(b.nextCheckInAt).toLocaleString())}` : ''}</span>`).join('');
 }
 
 function renderFeed() {
@@ -1340,10 +1344,11 @@ function render() {
   const adminBtn = document.getElementById('admin-btn');
   if (adminBtn) adminBtn.hidden = ui.me?.role !== 'admin';
 
-  if (inDetail) renderDetail();
+  if (inDetail) { timeline.pause(); renderDetail(); }
   else {
     renderRoster();
     renderCalendar();
+    timeline.update(ui.doc.posts, ui.syncedAt);
     renderFeed();
     renderSidebar();
   }

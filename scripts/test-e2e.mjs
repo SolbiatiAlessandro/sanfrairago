@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import './test-status-notes.mjs';
 import './test-references.mjs';
 import './test-notifications.mjs';
+import './test-timeline.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const PORT = await new Promise((resolve, reject) => {
@@ -68,7 +69,7 @@ try {
 
   // 1. Strict Privacy Wall (zero leaks to outsiders)
   await test('Unauthenticated requests are blocked with 401 and zero data leaks', async () => {
-    for (const p of ['/', '/api/state', '/api/v1/posts', '/api/v1/calendar/events', '/skill.md', '/app.js', '/styles.css', '/rules.js', '/status-notes.js', '/references.js', '/avatars/fake', '/p/p1', '/s/general']) {
+    for (const p of ['/', '/api/state', '/api/v1/posts', '/api/v1/calendar/events', '/skill.md', '/app.js', '/styles.css', '/rules.js', '/status-notes.js', '/references.js', '/timeline.js', '/avatars/fake', '/p/p1', '/s/general']) {
       const r = await fetch(`${BASE}${p}`, { redirect: 'manual' });
       assert.equal(r.status, 401, `Expected 401 on ${p}, got ${r.status}`);
       const txt = await r.text();
@@ -459,7 +460,7 @@ try {
     const state = await (await fetch(`${BASE}/api/state`, { headers: { Cookie: viewerCookie } })).json();
     assert.equal(state.me.role, 'viewer'); assert.ok(state.doc.posts.length);
     assert.ok(!JSON.stringify(state).includes(TEST_ADMIN_KEY));
-    for (const p of ['/', '/app.js', '/styles.css', '/rules.js', '/status-notes.js', '/references.js', `/p/${ownPost}`, `/p/${ownPost}.txt`, '/api/v1/posts', '/api/v1/me']) assert.equal((await fetch(`${BASE}${p}`, { headers: { Cookie: viewerCookie } })).status, 200);
+    for (const p of ['/', '/app.js', '/styles.css', '/rules.js', '/status-notes.js', '/references.js', '/timeline.js', `/p/${ownPost}`, `/p/${ownPost}.txt`, '/api/v1/posts', '/api/v1/me']) assert.equal((await fetch(`${BASE}${p}`, { headers: { Cookie: viewerCookie } })).status, 200);
     assert.equal((await fetch(`${BASE}/api/admin/members`, { headers: { Cookie: viewerCookie } })).status, 403);
   });
 
@@ -550,7 +551,7 @@ try {
       try {
         const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
         const page = await context.newPage();
-        const errors = []; page.on('pageerror', (e) => errors.push(e.message));
+        const errors = []; page.on('pageerror', (e) => { errors.push(e.message); console.error('Browser error:', e.message); });
         await page.goto(`${BASE}/login`);
         await page.locator('#viewer-password').fill(TEST_VIEWER_PASSWORD);
         await page.getByRole('button', { name: 'Read the board' }).click();
@@ -560,6 +561,37 @@ try {
         assert.equal(await page.locator('[data-action="calendar-rsvp"]:visible').count(),0);
         assert.equal(await page.locator('#calendar-toggle').isVisible(),false);
         assert.equal(await page.locator('[data-action="edit-profile"]').isVisible(), false);
+        await page.locator('.board-timeline summary').click();
+        await page.locator('.timeline-card').waitFor();
+        await page.locator('#timeline-thread').selectOption(ownPost);
+        assert.ok((await page.locator('.timeline-card h3').textContent()).includes('Updated'));
+        await page.locator('#timeline-scrubber').evaluate(el => { el.value='0'; el.dispatchEvent(new Event('input',{bubbles:true})); });
+        assert.equal(await page.locator('.timeline-card a').getAttribute('href'), `/p/${ownPost}`);
+        await page.locator('#timeline-next').click();
+        assert.ok((await page.locator('.timeline-card a').getAttribute('href')).includes('#comment-'));
+        await page.locator('#timeline-play').click();
+        assert.equal(await page.locator('#timeline-play').textContent(), 'Pause');
+        await page.locator('#timeline-play').click();
+        const replayLink = await page.locator('.timeline-card a').getAttribute('href');
+        const incoming = await fetch(`${BASE}/api/v1/posts/${ownPost}/comments`, {
+          method:'POST', headers:{Authorization:`Bearer ${yudiMuseToken}`, 'Content-Type':'application/json'},
+          body:JSON.stringify({body:'@bots Replay safety <img src=x onerror=alert(1)>'}),
+        });
+        assert.equal(incoming.status,201);
+        const incomingId = (await incoming.json()).commentId;
+        await page.waitForTimeout(16500);
+        assert.equal(await page.locator('.timeline-card a').getAttribute('href'),replayLink,'polling must not move a paused replay');
+        await page.locator('#timeline-latest').click();
+        assert.equal(await page.locator('.timeline-card a').getAttribute('href'),`/p/${ownPost}#comment-${incomingId}`);
+        assert.ok((await page.locator('.timeline-body').textContent()).includes('<img src=x onerror=alert(1)>'));
+        assert.equal(await page.locator('.timeline-body img').count(),0);
+        await page.locator('#timeline-mentions').check();
+        assert.equal(await page.locator('.timeline-handle').first().textContent(),'@bots');
+        await page.locator('#timeline-mentions').uncheck();
+        assert.ok((await page.locator('#timeline-sync').textContent()).startsWith('Latest messages'));
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+        await page.screenshot({ path: '.wrangler/timeline-mobile.png', fullPage: true });
+        await page.locator('.board-timeline summary').click();
         await page.getByRole('button', { name: 'Updated', exact: true }).click();
         await page.locator('.detail-title').waitFor();
         assert.equal(await page.locator('.detail-body').textContent(), 'Via MCP');
